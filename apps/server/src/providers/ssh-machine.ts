@@ -210,7 +210,8 @@ function sshMachines(options: SshMachineOptions): SshMachineProvider {
       const { address, key } = splitId(id);
       transport.close(address);
       try {
-        await script(address, ifOurs(key, `${settleForDelete}\n${stopScript}\n${removeScript}`));
+        // Stopping takes a while, and another delete may finish meanwhile and a new VM move in, so it checks again.
+        await script(address, ifOurs(key, `${settleForDelete}\n${stopScript}\n${ifOurs(key, removeScript)}`));
         deleted.add(id);
       } catch (error) {
         const away = error instanceof SandboxError && (error.code === "unavailable" || error.code === "auth");

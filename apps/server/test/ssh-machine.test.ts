@@ -249,6 +249,20 @@ describe.skipIf(!usable)("a VM on a machine reached over SSH", () => {
     expect(existsSync(folder)).toBe(false);
   });
 
+  test("a delete leaves the VM that took the machine while it was stopping things", async () => {
+    const vm = open();
+    const box = await vm.create(input());
+    // Stands in for T3: once told to stop, the machine is another VM's.
+    mkdirSync(join(folder, "procs/t3"), { recursive: true });
+    const pid = join(folder, "procs/t3/pid");
+    writeFileSync(join(folder, "t3.sh"), `trap 'sed -i s/abcdef012345/fedcba543210/ "${folder}/claim.json"; exit' TERM\necho $$ > "${pid}"\nwhile :; do sleep 0.05; done`);
+    started.push(Bun.spawn(["setsid", "bash", join(folder, "t3.sh")]));
+    await until(() => existsSync(pid) && readFileSync(pid, "utf8").endsWith("\n"));
+
+    await vm.destroy(box.id);
+    expect((await vm.list(labels)).map(({ id }) => id)).toEqual([`${address}#fedcba543210`]);
+  });
+
   test("a folder VM Bridge did not claim is never used or removed", async () => {
     mkdirSync(folder);
     writeFileSync(join(folder, "t3-data"), "another VM Bridge's");
