@@ -98,11 +98,9 @@ jobs:
     strategy:
       matrix:
         include:
-          # macOS builds run on macOS so the binaries get signed.
-          - { os: instabox-macos, target: bun-darwin-arm64 }
-          - { os: instabox-macos, target: bun-darwin-x64 }
-          - { os: instabox-medium, target: bun-linux-x64 }
-          - { os: instabox-medium, target: bun-linux-arm64 }
+          # macOS builds run on macOS so the binaries get signed. Both in one job, since a Mac is billed by the whole minute.
+          - { os: instabox-macos, name: macos, targets: bun-darwin-arm64 bun-darwin-x64 }
+          - { os: instabox-medium, name: linux, targets: bun-linux-x64 bun-linux-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,17 +111,60 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run compile ${{ matrix.target }}
+      - run: for target in $TARGETS; do bun run compile "$target"; done
         env:
+          TARGETS: ${{ matrix.targets }}
           VMBRIDGE_BOAT_CLIENT_ID: ${{ secrets.VMBRIDGE_BOAT_CLIENT_ID }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
+          name: ${{ matrix.name }}
           path: dist/vmbridge-*
 
-  # The menu bar app, one build for both kinds of Mac.
-  menubar:
+  # Most releases leave the menu bar app as it was, and building it takes a Mac 4 minutes. So this takes the latest
+  # release's app when it was built from the same source, and the menubar job builds it otherwise.
+  reuse-menubar:
     needs: version
+    runs-on: instabox-small
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.version.outputs.tag }}
+          persist-credentials: false
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build() { echo "$1, so the app gets built."; exit 0; }
+          zip=vmbridge-menubar-darwin.zip
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$zip" || build "The latest release has no app to take"
+          # The release job signs what it gets from here, so a file someone swapped in the release must not pass. Asks for
+          # the same signer as apps/cli/src/provenance.ts.
+          gh attestation verify "$zip" --repo "$GITHUB_REPOSITORY" \
+            --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/main" ||
+            build "The latest release's app did not verify"
+          # The same sum as in apps/menubar/bundle.sh, which writes it into the app.
+          trees="$(git rev-parse HEAD:apps/menubar HEAD:apps/web/src/assets)"
+          source="$(printf '%s' "$trees" | git hash-object --stdin)"
+          unzip -p "$zip" 'VM Bridge.app/Contents/Info.plist' | grep -qF "<key>VMBridgeSource</key><string>$source</string>" ||
+            build "The app's source changed"
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+      - if: steps.reuse.outputs.reused
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: menubar
+          path: vmbridge-menubar-darwin.zip
+
+  # The menu bar app, one build for both kinds of Mac. Runs unless reuse-menubar delivered it.
+  menubar:
+    needs: [version, reuse-menubar]
+    if: >-
+      !cancelled() && needs.version.result == 'success' &&
+      !(needs.reuse-menubar.result == 'success' && needs.reuse-menubar.outputs.reused)
     runs-on: instabox-macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,6 +185,10 @@ jobs:
   # publishes them.
   release:
     needs: [version, build, menubar]
+    # Also runs when menubar was skipped, which with a finished build means reuse-menubar delivered the app.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.menubar.result == 'success' || needs.menubar.result == 'skipped')
     runs-on: instabox-medium
     permissions:
       contents: write
