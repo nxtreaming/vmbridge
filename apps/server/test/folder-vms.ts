@@ -5,14 +5,7 @@ import type { ProviderId } from "@vmbridge/contracts";
 import type { Box, Driver } from "../src/providers/index.ts";
 import { opencodePort } from "../src/vm/opencode.ts";
 import { t3Port } from "../src/vm/runtime.ts";
-
-/** A port nothing listens on now. */
-export function freePort() {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-  const { port } = probe;
-  probe.stop(true);
-  return port!;
-}
+import { freePort } from "./free-port.ts";
 
 /** What VM Bridge's setup leaves on a VM, with the stand-in T3 in place of what it downloads (setup.test.ts runs the real one). */
 const setup = `#!/bin/bash

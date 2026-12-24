@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { freePort } from "../../server/test/free-port.ts";
 
 const cli = join(import.meta.dir, "../src/index.ts");
 let dir: string;
@@ -26,18 +27,11 @@ async function launch(port: number, env: Record<string, string> = {}) {
   return { child, output };
 }
 
-async function freePort() {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  await probe.stop();
-  return port;
-}
-
 /** Runs `vmbridge run` on a free port with a new data folder until it says it is running, then stops it. */
 async function run(env: Record<string, string> = {}, prepare = (_data: string) => {}) {
   dir = mkdtempSync(join(tmpdir(), "vmbridge-cli-"));
   prepare(join(dir, "data"));
-  const port = await freePort();
+  const port = freePort();
   const { child, output } = await launch(port, env);
   const auth = (await (await fetch(`http://127.0.0.1:${port}/admin/api/auth`)).json()) as { hasPassword: boolean };
   child.kill("SIGTERM");
@@ -111,7 +105,7 @@ test("makes a log an older service left readable private", async () => {
 
 test("a new start takes over a running VM Bridge, whose devices are told it is restarting", async () => {
   dir = mkdtempSync(join(tmpdir(), "vmbridge-cli-"));
-  const port = await freePort();
+  const port = freePort();
   const env = { VMBRIDGE_PASSWORD: "takeover password" };
   const first = await launch(port, env);
   const socket = await connectDevice(`http://127.0.0.1:${port}`, env.VMBRIDGE_PASSWORD);
@@ -140,7 +134,7 @@ test("the CLI beside VM Bridge finds it on any port, and asks whether it runs wh
     const [out, err, code] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
     return { out, err, code };
   };
-  const first = await launch(await freePort());
+  const first = await launch(freePort());
   expect(await vb("ls", "--json")).toEqual({ out: "[]\n", err: "", code: 0 });
   const paired = JSON.parse(readFileSync(join(dir, "data", "cli.json"), "utf8")) as { token: string };
   expect(paired).toEqual({ token: expect.any(String), local: true });
@@ -149,7 +143,7 @@ test("the CLI beside VM Bridge finds it on any port, and asks whether it runs wh
   first.child.kill("SIGTERM");
   await first.child.exited;
 
-  const port = await freePort();
+  const port = freePort();
   const second = await launch(port);
   const [listed, prepared] = await Promise.all([vb("ls", "--json"), vb("links", "prepare", "boxd", "thread")]);
   expect(listed).toEqual({ out: "[]\n", err: "", code: 0 });

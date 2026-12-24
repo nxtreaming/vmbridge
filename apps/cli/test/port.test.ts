@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { join } from "node:path";
 import type { DeviceVm } from "@vmbridge/contracts";
+import { freePort } from "../../server/test/free-port.ts";
 import { localBridge } from "./local-bridge.ts";
 
 let bridge: Awaited<ReturnType<typeof localBridge>>;
@@ -41,13 +42,6 @@ async function make(port: number, real: number) {
   return made;
 }
 
-async function freePort() {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const { port } = probe;
-  await probe.stop();
-  return port!;
-}
-
 const forwards = new Set<ReturnType<typeof bridge.spawn>>();
 /** Runs `vb port` until it listens. */
 async function forward(...args: string[]) {
@@ -67,7 +61,7 @@ async function forward(...args: string[]) {
 }
 
 test("carries pages, a WebSocket, a large file and an upload, each connection in a tunnel of its own", async () => {
-  const local = await freePort();
+  const local = freePort();
   const port = await forward(`${local}:5173`);
   expect(port.said).toBe(`localhost:${local} is port 5173 on ${vm.name}. Press Ctrl+C to stop.\n`);
   const origin = `http://localhost:${local}`;
@@ -127,7 +121,7 @@ test("brings a large file whole over a network, or to a program, that is slow to
   const direct = readFileSync(signIn, "utf8");
   writeFileSync(signIn, direct.replace(bridge.origin(), `http://127.0.0.1:${(network.address() as { port: number }).port}`));
   try {
-    const local = await freePort();
+    const local = freePort();
     const port = await forward(`${local}:5173`, vm.name);
     const whole = new Bun.CryptoHasher("sha256").update(large).update(large).update(large).digest("hex");
     expect(await Promise.all([larger(local, 0), larger(local, 2_500)])).toEqual([whole, whole]);
@@ -139,7 +133,7 @@ test("brings a large file whole over a network, or to a program, that is slow to
 }, 60_000);
 
 test("listens on this computer only", async () => {
-  const local = await freePort();
+  const local = freePort();
   const port = await forward(`${local}:5173`);
   const listening = Bun.spawnSync(["sh", "-c", `cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" {print $2}'`]).stdout.toString();
   const own = listening.split("\n").filter((line) => line.endsWith(`:${local.toString(16).toUpperCase().padStart(4, "0")}`));
@@ -159,7 +153,7 @@ test("passes on what a server says first, and what it answers once the other sid
   });
   await new Promise<void>((resolve) => greeter.listen(0, "127.0.0.1", resolve));
   const other = await make(7000, (greeter.address() as { port: number }).port);
-  const local = await freePort();
+  const local = freePort();
   const port = await forward(`${local}:7000`, other.name);
   const socket = connect(local, "127.0.0.1");
   expect(String(await new Promise((resolve) => socket.once("data", resolve)))).toBe("hello\n");
@@ -178,7 +172,7 @@ test("asks which VM when two have the port, and says why nothing answers", async
   expect((await bridge.vb(["port", "4000", other.name])).err).toBe(`Nothing listens on port 4000 on ${other.name}.\n`);
   expect((await bridge.vb(["port", "0"])).err).toStartWith("Usage: vb port");
 
-  const local = await freePort();
+  const local = freePort();
   const port = await forward(`${local}:5173`, other.id);
   expect(await (await fetch(`http://localhost:${local}/`)).text()).toStartWith("page /");
   await bridge.vb(["sleep", other.name]);
@@ -190,7 +184,7 @@ test("asks which VM when two have the port, and says why nothing answers", async
 }, 60_000);
 
 test("ends once the VM is not trusted", async () => {
-  const local = await freePort();
+  const local = freePort();
   const port = await forward(`${local}:5173`, vm.name);
   const socket = new WebSocket(`ws://localhost:${local}/live`);
   await new Promise((resolve) => (socket.onopen = resolve));
@@ -198,7 +192,7 @@ test("ends once the VM is not trusted", async () => {
   expect((await bridge.dashboard(`/vms/${vm.id}/distrust`, {})).status).toBe(200);
   await closed;
   await expect(fetch(`http://localhost:${local}/1`)).rejects.toThrow();
-  expect((await bridge.vb(["port", `${await freePort()}:5173`, vm.name])).code).toBe(1);
+  expect((await bridge.vb(["port", `${freePort()}:5173`, vm.name])).code).toBe(1);
   await port.stop();
   await bridge.dashboard(`/vms/${vm.id}/trust`, {});
 }, 30_000);

@@ -6,6 +6,7 @@ import { providers } from "../src/providers/index.ts";
 import { machineAddresses, sshMachineDriver } from "../src/providers/ssh-machine.ts";
 import { listenHost, root as vmFolder } from "../src/vm/runtime.ts";
 import type { VmShape } from "@vmbridge/contracts";
+import { freePort } from "./free-port.ts";
 
 /**
  * Against a real sshd, run by this user on a free port. The commands run on this computer, which can itself be a VM
@@ -14,12 +15,6 @@ import type { VmShape } from "@vmbridge/contracts";
 const sshd = Bun.which("sshd", { PATH: `${process.env.PATH}:/usr/sbin:/usr/local/sbin` });
 const usable = Boolean(process.platform === "linux" && sshd && Bun.which("ssh") && Bun.which("ssh-keygen") && Bun.which("python3"));
 
-function freePort() {
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-  const { port } = server;
-  void server.stop(true);
-  return port!;
-}
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
