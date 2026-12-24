@@ -244,7 +244,8 @@ describe.skipIf(!usable)("a VM on a machine reached over SSH", () => {
     await expect(vm.destroy(box.id)).rejects.toThrow(`Run this there, then delete the VM again: sudo rm -rf ${folder}`);
     expect((await vm.list(labels)).map(({ id }) => id)).toEqual([box.id]);
     chmodSync(join(folder, "t3/root-owned"), 0o700);
-    await Promise.all([vm.destroy(box.id), vm.destroy(box.id)]);
+    // Several at once: each finds the folder at another point of its removal.
+    await Promise.all(Array.from({ length: 6 }, () => vm.destroy(box.id)));
     expect(existsSync(folder)).toBe(false);
   });
 
