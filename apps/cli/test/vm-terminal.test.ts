@@ -275,6 +275,7 @@ test("an Enter pressed while Pi is starting waits until Pi takes one, with what 
     client.type(key);
     await Bun.sleep(30);
   }
+  await until("the answer about colors", () => client.typed().length >= 3);
   expect(client.typed().slice(1)).toEqual(["fix it", color]);
   client.event({ type: "output", data: plain.started.slice(at), sequence: 3 });
   await until("the rest", () => client.typed().length === 5);
