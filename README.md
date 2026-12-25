@@ -17,7 +17,7 @@ On a budget? Agent37 is the cheapest provider VM Bridge supports.
 ## Features
 
 - Works with Instabox (recommended), Agent37 (cheapest), boxd, Daytona, Boat, Railway, E2B, Freestyle,
-  Superserve, Vast.ai, microsandbox, Cubicle, bead and ComputeSDK (one key for 34 more), several at once.
+  Superserve, Vast.ai, microsandbox, Cubicle, bead, AWS (spot instances) and ComputeSDK (one key for 34 more), several at once.
 - Your agents, on any cloud, and you can leave whenever you like: move a VM to another provider with its
   threads, repositories and unpushed files.
 - VMs sleep when idle and wake when you send a message, so you only pay for what runs.
@@ -159,10 +159,9 @@ Data lives in `~/.vmbridge` (set `VMBRIDGE_HOME` to move it).
 encryption key that opens them, so keep it private. There is no restore command yet: VM Bridge deletes VMs
 it does not know, so one started from an old backup would delete the VMs made since.
 
-Three providers are experimental. Each shows under **Accounts** only when VM Bridge starts with its flag (on `run` or
+Two providers are experimental. Each shows under **Accounts** only when VM Bridge starts with its flag (on `run` or
 `service install`) or with its variable set to `1`:
 
-- AWS, on EC2 instances you already have: `--enable-aws-provider`, `VMBRIDGE_ENABLE_AWS_PROVIDER`
 - Docker, on the computer VM Bridge runs on: `--enable-docker-provider`, `VMBRIDGE_ENABLE_DOCKER_PROVIDER`
 - Your own Linux machines, over SSH: `--enable-ssh-provider`, `VMBRIDGE_ENABLE_SSH_PROVIDER`
 

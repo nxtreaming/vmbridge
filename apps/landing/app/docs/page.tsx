@@ -142,7 +142,7 @@ export default function Docs() {
                 items={[
                   "Repositories share VMs. A repository goes on a VM that has room, and VM Bridge makes a new VM only when none does. A busy repository spreads over up to 4 VMs.",
                   "A VM sleeps after it has been idle for a set time, and wakes when you send a message or an OpenCode prompt.",
-                  "Several providers at once: Instabox (recommended), Agent37 (cheapest), boxd, Daytona, Boat, Railway, E2B, Freestyle, Superserve, Vast.ai, microsandbox, Cubicle, bead and ComputeSDK. Pick one per repository, or let new VMs use the default.",
+                  "Several providers at once: Instabox (recommended), Agent37 (cheapest), boxd, Daytona, Boat, Railway, E2B, Freestyle, Superserve, Vast.ai, microsandbox, Cubicle, bead, ComputeSDK and AWS. Pick one per repository, or let new VMs use the default.",
                   "Everything is set up from a web dashboard behind one password: provider keys, GitHub, agent sign-ins and device pairing.",
                   "T3 Code needs no changes. To the app, VM Bridge looks like a single T3 server.",
                   "vb opencode opens OpenCode in your terminal while the agent works in its own worktree on a VM.",
@@ -493,7 +493,7 @@ npm install -g --prefix ~/.local vercel`}</Block>
               </p>
               <List
                 items={[
-                  "On providers with snapshots, VM Bridge runs the script once, clones the repository, installs its packages, saves the result, and starts the repository's new VMs from it. A new VM then only fetches newer commits. A snapshot over a week old is made again when the repository next needs a VM. On providers without them, such as Vast.ai and AWS, it runs once on each new VM, before the first thread starts.",
+                  "On providers with snapshots, VM Bridge runs the script once, clones the repository, installs its packages, saves the result, and starts the repository's new VMs from it. A new VM then only fetches newer commits. A snapshot over a week old is made again when the repository next needs a VM. On providers without them, such as Vast.ai, it runs once on each new VM, before the first thread starts.",
                   "It runs before the repository is cloned, so it cannot use its files, and it is not given your sign-ins or environment variables. Leave passwords and keys out of it.",
                   "Packages are installed when the repository has a bun, pnpm, Yarn or npm lockfile in its root and the VM has that package manager, so install bun, pnpm or Yarn in the script. They are left out when the lockfile has changed since. For those, for worktrees and for other languages, use a project script in T3 Code.",
                   "The snapshot holds the repository's code but not your GitHub token, and only this repository's VMs start from it. It is kept in your account at the provider, where members of the same organization may be able to use it.",
@@ -616,6 +616,20 @@ npm install -g --prefix ~/.local vercel`}</Block>
                     the ones you want or leave the choice to ComputeSDK, and set the region, the disk, how VMs sleep and how long one may
                     run. By default a sleeping VM is saved as files: your repositories and home folder, but not packages installed
                     with apt. On Blaxel and Vercel, only your repositories are saved.
+                  </>,
+                  <>
+                    <strong>AWS</strong> runs VMs on EC2 spot instances in your own account, in one region. Accounts has a command for AWS
+                    CloudShell that makes a key with only the permissions VM Bridge needs. VM Bridge picks the machine for each repository: big
+                    enough for one to three agents on it, then the cheapest type AWS seldom takes back, and a bigger one if it runs out of
+                    memory. New AWS accounts have room for one VM at a time, and Accounts can ask AWS for more. Asleep, a VM pays for its disk,
+                    and after 24 hours only for a saved image of it. When AWS says it may take a machine back, VM Bridge moves the VM to another
+                    once its agents finish their turn. When AWS takes one back, VM Bridge keeps trying to start it, and after 5 minutes starts
+                    the VM on another one with its files. It needs the{" "}
+                    <Code>ssh</Code> command and does not run on Cloudflare Workers. The{" "}
+                    <a href={`${github}/blob/main/docs/PROVIDERS.md#aws`} className="text-foreground underline underline-offset-4">
+                      permissions its key needs
+                    </a>{" "}
+                    are on GitHub.
                   </>,
                   <>
                     <strong>Docker</strong> (experimental) runs VMs as containers on the computer VM Bridge runs on, with no account. Start VM Bridge with{" "}

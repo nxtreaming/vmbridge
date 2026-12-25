@@ -31,12 +31,11 @@ repository.
 | `PORT` | The port VM Bridge listens on. The service's domain forwards to it. | `3774` |
 | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | How long Railway waits after asking VM Bridge to stop before ending it. On stop, VM Bridge spends up to 15 seconds putting idle VMs to sleep, best effort, so this leaves it room. VM Bridge doesn't read this variable itself. | `30` |
 
-Three variables are optional:
+Two variables are optional:
 
 - `VMBRIDGE_OPENCODE_DOMAIN`: a wildcard domain that gives each project its own OpenCode address, which OpenCode needs in a browser. See
   [OpenCode connections](../README.md#opencode-connections).
-- `VMBRIDGE_ENABLE_AWS_PROVIDER`: set it to `1` to use AWS, which is experimental. See [PROVIDERS.md](PROVIDERS.md).
-- `VMBRIDGE_ENABLE_SSH_PROVIDER`: set it to `1` to use your own Linux machines over SSH, which is experimental too.
+- `VMBRIDGE_ENABLE_SSH_PROVIDER`: set it to `1` to use your own Linux machines over SSH, which is experimental. See [PROVIDERS.md](PROVIDERS.md).
 
 ## Deploy from this repository without the template
 

@@ -140,10 +140,10 @@ export const copy = {
     },
   },
 
-  /** The fourteen providers on a ring around the bridge mark. */
+  /** The fifteen providers on a ring around the bridge mark. */
   providers: {
     /** 40 */
-    title: "Fourteen supported sandbox providers",
+    title: "Fifteen supported sandbox providers",
     /** 150 */
     body: "Your agents, on any cloud, and you can leave whenever you like. Use your own accounts and API keys, with several providers at once.",
   },

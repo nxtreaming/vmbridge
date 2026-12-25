@@ -19,7 +19,7 @@ Ask the agent to link a machine. In the T3 request card, choose a machine and an
 - **A managed VM** has a private address in `vmbridge links`. Enter `https://<vm-id>.vmbridge.invalid` and the confirmation word `LINK` in the code field. This can wake the named VM. VM Bridge asks that VM for a one-time T3 code at the access level selected.
 - **A new VM** requires an open request card. Enter `https://new.vmbridge.invalid` and the confirmation word `CREATE`. This can incur charges. VM Bridge uses the configured default provider, size and budget rules. For a registered repository it prepares a fresh checkout and registers the project on the new VM. Uncommitted edits do not follow. Repeated answers to the same card reuse the reservation. If setup fails after creation, check the dashboard for the allocated VM before trying a different card.
 
-The confirmation words are actions available only to authorized devices. They are not credentials. These special addresses are interpreted by VM Bridge and do not require DNS. The AWS provider uses an unused EC2 instance you selected in Accounts. It never launches new EC2 instances. Providers that create machines can provision a new one.
+The confirmation words are actions available only to authorized devices. They are not credentials. These special addresses are interpreted by VM Bridge and do not require DNS. Every provider but SSH can create a new one for it. SSH uses a machine you listed in Accounts that no VM holds.
 
 ## Prepare a test run before linking
 
@@ -71,7 +71,7 @@ An agent on a VM can give a task to a linked machine, end its turn and continue 
 - **Links VM Bridge carries** (this computer and managed VMs): the VM sleeps as usual. VM Bridge checks the task every 15 seconds and wakes the VM once it ended. If the other machine is offline, the VM stays asleep until it answers.
 - **Links the VM opened directly**, such as a Tailscale address: VM Bridge cannot check the task, so the VM stays awake until it ends. It also stays awake if that machine goes offline before the task ends.
 
-When AWS takes a spot instance back, VM Bridge connects to it again once AWS has capacity, and T3 then collects the result. A spent budget that refuses wakes also refuses these.
+When AWS takes a spot instance back, VM Bridge brings the VM back on that machine or another one, and T3 then collects the result. A spent budget that refuses wakes also refuses these.
 
 ## Boundaries
 

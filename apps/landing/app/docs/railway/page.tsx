@@ -264,7 +264,7 @@ vb opencode`}</Block>
                   ],
                 ]}
               />
-              <p>Three more are optional:</p>
+              <p>Two more are optional:</p>
               <List
                 items={[
                   <>
@@ -275,15 +275,7 @@ vb opencode`}</Block>
                     .
                   </>,
                   <>
-                    <Code>VMBRIDGE_ENABLE_AWS_PROVIDER</Code>: set it to <Code>1</Code> to use{" "}
-                    <a href={`${github}/blob/main/docs/PROVIDERS.md`} className={link}>
-                      AWS
-                    </a>
-                    , which is experimental.
-                  </>,
-                  <>
-                    <Code>VMBRIDGE_ENABLE_SSH_PROVIDER</Code>: set it to <Code>1</Code> to use your own Linux machines over SSH, which is experimental
-                    too.
+                    <Code>VMBRIDGE_ENABLE_SSH_PROVIDER</Code>: set it to <Code>1</Code> to use your own Linux machines over SSH, which is experimental.
                   </>,
                 ]}
               />
