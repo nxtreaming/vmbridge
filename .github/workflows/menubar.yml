@@ -25,6 +25,9 @@ jobs:
     defaults:
       run:
         working-directory: apps/menubar
+    env:
+      # Link-time optimization only makes the released app smaller and faster, and takes most of the build.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,7 +40,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/menubar/target
-          key: menubar-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/menubar/Cargo.lock', 'apps/menubar/Cargo.toml', 'apps/menubar/rust-toolchain.toml') }}
+          key: menubar-no-lto-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/menubar/Cargo.lock', 'apps/menubar/Cargo.toml', 'apps/menubar/rust-toolchain.toml') }}
       # Installs the toolchain rust-toolchain.toml names.
       - run: |
           command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
