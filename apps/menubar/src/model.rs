@@ -156,7 +156,7 @@ pub struct Vm {
     pub provider_label: String,
     pub sandbox_id: Option<String>,
     pub size_label: String,
-    /// A machine the user already has (AWS), which is released rather than deleted.
+    /// A machine the user already has (SSH), which is released rather than deleted.
     pub existing_machine: bool,
     pub state: VmState,
     pub error: Option<String>,

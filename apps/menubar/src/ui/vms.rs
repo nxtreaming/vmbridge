@@ -231,13 +231,18 @@ pub fn details(state: &State, overview: &Overview, vm: &Vm, now: i64) -> El {
 }
 
 fn facts(vm: &Vm, now: i64) -> El {
-    let (size, place, missing) =
-        if vm.existing_machine { ("Machine", "Instance", "Not picked yet") } else { ("Size", "Sandbox", "Not created") };
+    let (size, place, missing) = match vm.provider.as_str() {
+        "ssh" => ("Machine", "Address", "Not picked yet"),
+        "aws" => ("Machine", "Instance", "Not created"),
+        _ => ("Size", "Sandbox", "Not created"),
+    };
+    // An SSH machine's ID is its address, then the VM that has it.
+    let id = vm.sandbox_id.as_ref().map(|id| if vm.provider == "ssh" { id.split('#').next().unwrap_or(id).into() } else { id.clone() });
     let or = |value: &Option<String>, missing: &str| value.clone().unwrap_or_else(|| missing.into());
     let mut facts: Vec<(String, String)> = vec![
         ("Provider".into(), vm.provider_label.clone()),
         (size.into(), vm.size_label.clone()),
-        (place.into(), or(&vm.sandbox_id, missing)),
+        (place.into(), or(&id, missing)),
         ("T3".into(), or(&vm.t3_version, "Not installed")),
         ("Created".into(), ago(vm.created_at, now)),
         ("Last activity".into(), vm.last_activity_at.map_or("never".into(), |at| ago(at, now))),
@@ -369,7 +374,7 @@ fn removal(overview: &Overview, vm: &Vm) -> Confirm {
     let action = if vm.existing_machine { "Release" } else { "Delete" };
     let held: Vec<&Project> = projects(overview, vm).collect();
     let text = if vm.existing_machine {
-        "VM Bridge stops the instance and frees it for another VM. Its disk is kept, but its T3 threads are cleared when a VM uses it again.".into()
+        "VM Bridge removes /workspace/.vmbridge from the machine: T3, OpenCode, sign-ins and this VM's threads, with any work in their worktrees that is not pushed. The machine stays on and keeps everything else, such as the repositories in /workspace.".into()
     } else if held.is_empty() {
         "Its disk and any work that is not pushed are lost.".into()
     } else {
