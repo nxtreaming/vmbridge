@@ -200,6 +200,14 @@
     stroke 400ms,
     stroke-width 400ms;
 }
+/* A card being moved, and its wire, stay under the pointer. */
+.canvas-dragging .react-flow__node.dragging,
+.canvas-dragging .wire {
+  transition: none;
+}
+.canvas-dragging .react-flow__node.dragging * {
+  cursor: grabbing;
+}
 /* A wire that comes alive later draws at the pace of the light that runs along it. */
 .canvas-settled .wire-draw {
   animation-duration: 640ms;
