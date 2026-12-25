@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Most tests wait on programs and timers, so `test` runs two files per CPU, each in its own process.
+  # Most tests wait on programs and timers, so `test` runs one file per CPU at once, each in its own process.
   check:
     runs-on: instabox-large
     steps:

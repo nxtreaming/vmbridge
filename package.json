@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "VMBRIDGE_DEV=1 bun --watch apps/cli/src/index.ts run",
     "typecheck": "tsc && tsc -p apps/web",
-    "test": "bun test --parallel=16 --timeout 20000",
+    "test": "bun test --parallel=8 --timeout 20000",
     "check": "bun run typecheck && bun run test",
     "test:workerd": "bun apps/server/dev/workerd/run.ts",
     "build": "bun scripts/build.ts",
