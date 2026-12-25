@@ -1,4 +1,4 @@
-import { createContext, useContext, type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, memo, useContext, type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -16,7 +16,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Add01Icon, Alert02Icon, ArrowDataTransferHorizontalIcon, Cancel01Icon, CenterFocusIcon, Delete02Icon, InformationCircleIcon, LaptopIcon, Message01Icon, Moon02Icon, PowerIcon, ZoomInIcon, ZoomOutIcon } from "@hugeicons/core-free-icons";
+import { Add01Icon, Alert02Icon, ArrowDataTransferHorizontalIcon, Cancel01Icon, CenterFocusIcon, DashboardSquare01Icon, Delete02Icon, InformationCircleIcon, LaptopIcon, Message01Icon, Moon02Icon, PowerIcon, ZoomInIcon, ZoomOutIcon } from "@hugeicons/core-free-icons";
 import type { BridgeUpdate, ClientInfo, GpuStats, Overview, ProjectInfo, ProviderId, SessionAgent, TrafficEvent, Usage, VmInfo, VmSize, VmStats } from "@vmbridge/contracts";
 import {
   ContextMenu,
@@ -39,6 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { useAction } from "@/hooks/use-action";
+import { arrange, arrangeStacked, dropSpot, withMoves, type Card, type Lane, type Point } from "@/lib/canvas-layout";
 import { sinceText } from "@/lib/devices";
 import { cn } from "@/lib/utils";
 import { actionLabel, canMove, canSleep, costNow, isAwake, moving, removeLabel, sleepAction, startAction, vmStatus, vmSubtitle, vmTitle, type VmAction } from "@/lib/vm-status";
@@ -71,6 +72,8 @@ type Flow = {
   busy?: boolean;
   /** Both ends are up; drawn solid instead of dashed. */
   live: boolean;
+  /** The way between the cards to one past the first column. */
+  lane?: Lane;
 };
 
 /** Cards land one after the other: devices, the bridge, then VMs. In ms. */
@@ -118,7 +121,6 @@ function DeviceCard({ data }: NodeProps<DeviceNode>) {
             Connected
           </StatusDot>
         ) : (
-          // One line, so the card keeps the height the layout spaces devices by.
           <div className="truncate text-[13px] text-muted-foreground" title={client.lastConnectedAt ? `Not connected since ${sinceText(client.lastConnectedAt, Date.now())}` : undefined}>
             {client.lastConnectedAt ? `Last seen ${sinceText(client.lastConnectedAt, Date.now())}` : "Never connected"}
           </div>
@@ -235,7 +237,7 @@ function VmCard({ data }: NodeProps<VmNode>) {
   const awake = isAwake(vm);
   const turns = useChanges(awake);
   const settling = vm.state === "provisioning" || vm.state === "starting";
-  // Three rows at most, so every card keeps the height the layout spaces them by.
+  // Three rows at most, so cards in a row of the canvas stay about as tall as each other.
   const shown = projects.length > 3 ? projects.slice(0, 2) : projects;
   const sessionCount = vm.sessions.length + vm.openCodeSessions.length;
   const agents = [...vm.sessions.flatMap((session) => (session.agent ? [session.agent] : [])), ...vm.openCodeSessions.map((): SessionAgent => ({ kind: "opencode", name: "OpenCode" }))];
@@ -338,6 +340,18 @@ function EmptyCard({ data }: NodeProps<EmptyNode>) {
   );
 }
 
+const laneCorner = 12;
+
+/** From the bridge into the gap above the card's row, along it, and down the gap beside the card. */
+function lanePath({ startX, y, turnX }: Lane, sourceX: number, sourceY: number, targetX: number, targetY: number) {
+  const middle = (sourceX + startX) / 2;
+  return [
+    `M${sourceX},${sourceY} C${middle},${sourceY} ${middle},${y} ${startX},${y}`,
+    `L${turnX - laneCorner},${y} Q${turnX},${y} ${turnX},${y + laneCorner}`,
+    `L${turnX},${targetY - laneCorner} Q${turnX},${targetY} ${turnX + laneCorner},${targetY} L${targetX},${targetY}`,
+  ].join(" ");
+}
+
 /** Two layers of light, a bright core in a soft glow. */
 const lights = [
   { strokeWidth: 7, strokeOpacity: 0.22 },
@@ -349,8 +363,9 @@ const lights = [
  * and once more when its VM wakes or its device connects.
  */
 function FlowEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<FlowEdge>) {
-  const [path] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
-  const { flowing = false, busy = false, live = false } = data ?? {};
+  const { flowing = false, busy = false, live = false, lane } = data ?? {};
+  // A bridge moved past where the lanes start connects straight.
+  const path = lane && sourceX < lane.startX ? lanePath(lane, sourceX, sourceY, targetX, targetY) : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
   const highlighted = flowing || busy;
   const turns = useChanges(live);
   const solid = live || highlighted;
@@ -375,18 +390,37 @@ function FlowEdgeView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, 
   );
 }
 
-const nodeTypes = { device: DeviceCard, bridge: BridgeCard, vm: VmCard, empty: EmptyCard };
+// Memoized, so moving one card renders only that one.
+const nodeTypes = { device: memo(DeviceCard), bridge: memo(BridgeCard), vm: memo(VmCard), empty: memo(EmptyCard) };
 const edgeTypes = { flow: FlowEdgeView };
 
-function column(count: number, height: number, gap: number) {
-  const total = count * height + (count - 1) * gap;
-  return (index: number) => index * (height + gap) - total / 2;
+/** Before a card is measured. */
+const usualSizes = { device: { width: 256, height: 68 }, bridge: { width: 288, height: 66 }, vm: { width: 300, height: 190 }, empty: { width: 256, height: 62 } };
+
+const movedKey = "vmbridge.canvas-moved";
+
+function savedMoves(): Record<string, Point> {
+  try {
+    return JSON.parse(localStorage.getItem(movedKey) ?? "{}") as Record<string, Point>;
+  } catch {
+    // Storage is blocked: cards stay where they were moved until the page reloads.
+    return {};
+  }
 }
+
+function saveMoves(moved: Record<string, Point>) {
+  try {
+    localStorage.setItem(movedKey, JSON.stringify(moved));
+  } catch {}
+}
+
+/** The top leaves room for the buttons in the corner, which a wide grid would reach under. */
+const fitOptions = { padding: { x: "48px", top: "72px", bottom: "48px" }, maxZoom: 1 } as const;
 
 const controlIcon = "size-[18px]";
 
 /** Zoom controls, and a re-fit whenever cards come or go. Not before `measured`: without the cards' heights it cuts some off. */
-function Controls({ fitKey, measured }: { fitKey: string; measured: boolean }) {
+function Controls({ fitKey, measured, onReset }: { fitKey: string; measured: boolean; onReset: (() => void) | null }) {
   const flow = useReactFlow();
   const stacked = useContext(Stacked);
   const width = useViewportStore((state) => state.width);
@@ -395,7 +429,7 @@ function Controls({ fitKey, measured }: { fitKey: string; measured: boolean }) {
   const fit = (duration = 450) =>
     void (stacked
       ? flow.setViewport({ x: 16, y: 72, zoom: Math.min(1, (width - 32) / stackedWidth) }, { duration })
-      : flow.fitView({ padding: "48px", maxZoom: 1, duration }));
+      : flow.fitView({ ...fitOptions, duration }));
   const fitted = useRef(false);
   useEffect(() => {
     if (!measured) return;
@@ -408,6 +442,7 @@ function Controls({ fitKey, measured }: { fitKey: string; measured: boolean }) {
     { label: "Zoom in", icon: ZoomInIcon, run: () => void flow.zoomIn({ duration: 200 }) },
     { label: "Zoom out", icon: ZoomOutIcon, run: () => void flow.zoomOut({ duration: 200 }) },
     { label: "Fit to screen", icon: CenterFocusIcon, run: () => fit() },
+    ...(onReset ? [{ label: "Reset layout", icon: DashboardSquare01Icon, run: onReset }] : []),
   ];
   return (
     <Panel position="bottom-left" className="!m-4">
@@ -495,26 +530,23 @@ export function Canvas({
   // measures it again, which waits for a paint; a window on another desktop gets none and stays blank.
   const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
 
-  const { nodes, edges } = useMemo(() => {
+  const [moved, setMoved] = useState(savedMoves);
+  const [dragged, setDragged] = useState<(Point & { id: string }) | null>(null);
+  const [resets, setResets] = useState(0);
+
+  // What the cards and wires show. Where they go comes after, so moving one leaves this alone.
+  const { cards, wires } = useMemo(() => {
     const now = Date.now();
     const recent = traffic.filter((event) => now - event.at < flowWindowMs && event.kind !== "system");
     const flow = (match: (event: TrafficEvent) => boolean) => ({ flowing: recent.some(match) });
-    const nodes: Node[] = [];
-    const edges: FlowEdge[] = [];
-    const clients = overview.clients;
-    // Stacked: devices from the top, the bridge under them, then VMs, indented so connections fit on the left.
-    const deviceCount = Math.max(clients.length, 1);
-    const bridgeTop = deviceCount * 84 + 24;
-    // The bridge is taller while it says "No provider yet", so it is placed by its measured height.
-    const bridgeHeight = sizes.bridge?.height ?? 66;
-    const devicePosition = (index: number) => (narrow ? { x: 48, y: index * 84 } : { x: 0, y: column(deviceCount, 68, 20)(index) });
-    const vmPosition = (index: number) => (narrow ? { x: 48, y: bridgeTop + bridgeHeight + 40 + index * 236 } : { x: 780, y: column(Math.max(fleet.length, 1), 190, 28)(index) });
+    const cards: (Omit<Node, "position"> & { type: keyof typeof usualSizes })[] = [];
+    const wires: (FlowEdge & { data: Flow })[] = [];
     // Only what opens something is a stop for the keyboard.
     const opens = { focusable: true, ariaRole: "button" } as const;
-    if (clients.length === 0) nodes.push({ id: "empty-devices", type: "empty", position: devicePosition(0), data: { label: "Pair a device to start" }, ...opens });
-    clients.forEach((client, index) => {
-      nodes.push({ id: `device-${client.id}`, type: "device", position: devicePosition(index), data: { client, index } });
-      edges.push({
+    if (overview.clients.length === 0) cards.push({ id: "empty-devices", type: "empty", data: { label: "Pair a device to start" }, ...opens });
+    overview.clients.forEach((client, index) => {
+      cards.push({ id: `device-${client.id}`, type: "device", data: { client, index } });
+      wires.push({
         id: `edge-${client.id}`,
         source: `device-${client.id}`,
         target: "bridge",
@@ -522,11 +554,8 @@ export function Canvas({
         data: { ...flow((event) => event.clientId === client.id), live: client.connected },
       });
     });
-    nodes.push({ id: "bridge", type: "bridge", position: narrow ? { x: 0, y: bridgeTop } : { x: 380, y: -bridgeHeight / 2 }, data: { overview } });
-    if (fleet.length === 0) {
-      const position = vmPosition(0);
-      nodes.push({ id: "empty-vms", type: "empty", position: narrow ? position : { ...position, y: position.y + 60 }, data: { label: "VMs appear when work starts" } });
-    }
+    cards.push({ id: "bridge", type: "bridge", data: { overview } });
+    if (fleet.length === 0) cards.push({ id: "empty-vms", type: "empty", data: { label: "VMs appear when work starts" } });
     // A repository's VMs sit together, in the order it got them.
     const rank = (vm: VmInfo) => {
       const index = overview.projects.findIndex((project) => project.vmIds.includes(vm.id));
@@ -536,19 +565,56 @@ export function Canvas({
     vms.forEach(({ vm: entry, leaving }, index) => {
       const projects = overview.projects.filter((project) => entry.projects.includes(project.id));
       const live = entry.state === "ready" || entry.state === "busy";
+      const busy = entry.state === "busy";
       const traffic = flow((event) => event.vmId === entry.id);
-      nodes.push({ id: entry.id, type: "vm", position: vmPosition(index), data: { vm: entry, projects, selected: entry.id === selected, index, leaving }, ...opens, ariaLabel: vmTitle(entry, overview.projects) });
+      cards.push({ id: entry.id, type: "vm", data: { vm: entry, projects, selected: entry.id === selected, index, leaving }, ...opens, ariaLabel: vmTitle(entry, overview.projects) });
       if (leaving) return;
-      edges.push({
+      wires.push({
         id: `edge-vm-${entry.id}`,
         source: "bridge",
         target: entry.id,
         type: "flow",
-        data: { ...traffic, busy: entry.state === "busy", live },
+        data: { ...traffic, busy, live },
+        // Wires share the gaps between rows, so the ones that matter most go on top. All stay under the cards.
+        zIndex: busy || traffic.flowing ? -1 : live ? -2 : -3,
       });
     });
-    return { nodes: nodes.map((node) => ({ ...node, measured: sizes[node.id] })), edges };
-  }, [overview, fleet, traffic, flowClock, selected, narrow, sizes]);
+    return { cards, wires };
+  }, [overview, fleet, traffic, flowClock, selected]);
+
+  const places = useMemo(() => {
+    const sized = cards.map((card): Card => ({ id: card.id, ...(sizes[card.id] ?? usualSizes[card.type]) }));
+    const bridge = cards.findIndex((card) => card.type === "bridge");
+    const [devices, vms] = [sized.slice(0, bridge), sized.slice(bridge + 1)];
+    const placed = narrow ? arrangeStacked(devices, sized[bridge]!, vms) : withMoves(arrange(devices, sized[bridge]!, vms), moved);
+    return new Map(placed.map((place) => [place.id, place]));
+  }, [cards, sizes, moved, narrow]);
+
+  const nodes = useMemo(
+    () =>
+      cards.map((card): Node => {
+        const { x, y } = dragged?.id === card.id ? dragged : places.get(card.id)!;
+        return { ...card, position: { x, y }, measured: sizes[card.id] };
+      }),
+    [cards, places, dragged, sizes],
+  );
+  const edges = useMemo(
+    () => wires.map((wire): FlowEdge => ({ ...wire, data: { ...wire.data, lane: dragged?.id === wire.target ? undefined : places.get(wire.target)?.lane } })),
+    [wires, places, dragged?.id],
+  );
+
+  const move = (next: Record<string, Point>) => {
+    setMoved(next);
+    saveMoves(next);
+  };
+  const drop = (id: string, wanted: Point) => {
+    const spot = dropSpot(id, wanted, [...places.values()]);
+    // Glides back to where it was.
+    if (!spot) return;
+    // Without those of deleted VMs. The latest move goes last (see withMoves).
+    const others = Object.entries(moved).filter(([other]) => other !== id && places.has(other));
+    move({ ...Object.fromEntries(others), [id]: spot });
+  };
 
   const activate = (id: string) => {
     if (id === "empty-devices") onPair();
@@ -557,7 +623,7 @@ export function Canvas({
 
   return (
     <div
-      className={cn("relative h-full overflow-hidden", settled && "canvas-settled")}
+      className={cn("relative h-full overflow-hidden", settled && "canvas-settled", dragged && "canvas-dragging")}
       onKeyDown={(event) => {
         const node = event.target instanceof HTMLElement && event.target.classList.contains("react-flow__node") ? event.target.dataset.id : undefined;
         if (!node || (event.key !== "Enter" && event.key !== " ")) return;
@@ -575,13 +641,20 @@ export function Canvas({
             onNodesChange={(changes) => {
               const measured = changes.getByType("dimensions").flatMap((change) => (change.dimensions ? [[change.id, change.dimensions] as const] : []));
               if (measured.length) setSizes((current) => ({ ...current, ...Object.fromEntries(measured) }));
+              for (const { id, position, dragging } of changes.getByType("position")) {
+                if (!position) continue;
+                setDragged(dragging ? { id, ...position } : null);
+                if (!dragging) drop(id, position);
+              }
             }}
-            nodesDraggable={false}
+            // On phones a finger on a card scrolls the column.
+            nodesDraggable={!narrow}
+            nodeDragThreshold={4}
             nodesConnectable={false}
             zoomOnDoubleClick={false}
             fitView
-            fitViewOptions={{ padding: "48px", maxZoom: 1 }}
-            minZoom={0.3}
+            fitViewOptions={fitOptions}
+            minZoom={0.1}
             maxZoom={1.5}
             nodesFocusable={false}
             edgesFocusable={false}
@@ -594,7 +667,18 @@ export function Canvas({
           >
             <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} />
             <MakeRoom selected={overview.vms.some((entry) => entry.id === selected) ? selected : null} />
-            <Controls fitKey={`${nodes.length}-${narrow}`} measured={nodes.every((node) => node.measured)} />
+            <Controls
+              fitKey={`${nodes.length}-${narrow}-${resets}`}
+              measured={nodes.every((node) => node.measured)}
+              onReset={
+                !narrow && cards.some((card) => card.id in moved)
+                  ? () => {
+                      move({});
+                      setResets(resets + 1);
+                    }
+                  : null
+              }
+            />
             <Panel position="top-right" className="!m-4 flex gap-2">
               {controls}
             </Panel>
