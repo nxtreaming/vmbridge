@@ -832,6 +832,13 @@ describe("a repository that runs on ARM machines, where those are cheaper", () =
     return { ...context, state, cpu };
   }
 
+  test("a region changed while its CPU is looked up is the one it starts in", async () => {
+    const { fleet, driver, cpu } = arming();
+    const elsewhere = { ...driver, create: async () => Promise.reject(new Error("Asked in the new region.")) } as unknown as Driver;
+    fleet.readWorkflow = async () => ((fleet.driver = () => elsewhere), onArm);
+    await expect(cpu("app")).rejects.toThrow("Asked in the new region.");
+  });
+
   test("starts on x86 while the ARM snapshot builds, then on ARM from it", async () => {
     const { fleet, store, events, state, cpu } = arming();
     expect(await cpu("app")).toBe("x86_64");

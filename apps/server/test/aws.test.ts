@@ -104,6 +104,8 @@ function fakeAws(instances: FakeInstance[], groups = new Map<string, FakeGroup>(
     diskGb: 100,
     /** AWS deletes an image and fails to delete its snapshot with it. */
     snapshotKept: false,
+    /** Why DeleteSnapshot fails. */
+    snapshotError: null as string | null,
     /** When a disk was made from an image, if one was. */
     restoredAt: null as string | null,
   };
@@ -201,6 +203,7 @@ function fakeAws(instances: FakeInstance[], groups = new Map<string, FakeGroup>(
       return new Response(`<R><return>true</return><deleteSnapshotResultSet><item><snapshotId>snap-${id}</snapshotId><returnCode>${deleted ? "success" : "internal-error"}</returnCode></item></deleteSnapshotResultSet></R>`);
     }
     if (action === "DeleteSnapshot") {
+      if (control.snapshotError) return awsError(control.snapshotError);
       // AWS refuses to delete a snapshot an image still uses.
       if (images.some((image) => `snap-${image.id}` === params.get("SnapshotId"))) return awsError("InvalidSnapshot.InUse");
       deletedSnapshots.push(params.get("SnapshotId")!);
@@ -754,6 +757,18 @@ describe("images", () => {
     api.control.snapshotKept = true;
     expect(await provider.deleteSnapshot!("us-east-1/ami-old")).toBe(true);
     expect(api.deletedSnapshots).toEqual(["snap-ami-old"]);
+  });
+
+  test("a snapshot that could not be deleted after its image is deleted on the next try", async () => {
+    const { api, provider } = setup([]);
+    api.images.push({ id: "ami-left", state: "available", sizeGb: 20 });
+    Object.assign(api.control, { snapshotKept: true, snapshotError: "InternalError" });
+    await expect(provider.deleteSnapshot!("us-east-1/ami-left")).rejects.toThrow();
+    expect(api.images.map((image) => image.id)).not.toContain("ami-left");
+    api.control.snapshotError = null;
+    expect(await provider.deleteSnapshot!("us-east-1/ami-left")).toBe(true);
+    expect(api.deletedSnapshots).toEqual(["snap-ami-left"]);
+    expect(await provider.deleteSnapshot!("us-east-1/ami-left")).toBe(false);
   });
 
   test("lists its images with the instance each was made from", async () => {

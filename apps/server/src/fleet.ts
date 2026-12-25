@@ -170,6 +170,8 @@ export const watchRunningMs = 5 * 60_000;
 export const archiveAfterMs = 24 * 60 * 60_000;
 /** How long a VM waits for its own machine before it moves to another one (see `Fleet.failover`). */
 export const failoverAfterMs = 5 * 60_000;
+/** How long a VM keeps its size after its disk could not be saved to give it more memory. */
+const growAgainMs = 60 * 60_000;
 
 /** How old a checkpoint nobody has on record must be before it is deleted, longer than saving one takes. */
 const strayCheckpointMs = 2 * 60 * 60_000;
@@ -398,8 +400,8 @@ export class Fleet extends EventEmitter<FleetEvents> {
    * each, how often it tried again, and when it next tries to move it to another machine (see `failover`).
    */
   private readonly waiting = new Map<string, { at: number; tries: number; wanted: Wanted; failoverAt: number }>();
-  /** VMs that could not get a bigger size, so they keep theirs until VM Bridge restarts. */
-  private readonly notResized = new Set<string>();
+  /** Until when each VM that could not get a bigger size keeps its own. `Infinity`: until VM Bridge restarts. */
+  private readonly notResized = new Map<string, number>();
   /** VMs put to sleep in the middle of their work to move them, until they are up again (see `resumeWork`). */
   private readonly interrupted = new Set<string>();
   /** The machine of each VM its provider says it may take back soon (see `atRisk`), until the VM starts again. */
@@ -753,8 +755,9 @@ export class Fleet extends EventEmitter<FleetEvents> {
       const claude = URL.parse((await this.agents.vmSecrets()).anthropicBaseUrl ?? "")?.hostname;
       if (claude && hostPattern.test(claude)) own.internet.hosts = [...new Set([...own.internet.hosts, claude])];
     }
-    const driver = this.driver(provider);
     const arch = choice.arch ?? (project && !choice.init ? await this.cpuFor(provider, size, project) : undefined);
+    // Nothing may wait between this and putting the VM on record: a region changed meanwhile would leave it in the old one.
+    const driver = this.driver(provider);
     const id = shortId();
     if (choice.deleteAt) this.deleteAt(id, choice.deleteAt);
     this.store.insertVm({ id, provider, name: autoName(id), size, state: "provisioning", createdAt: Date.now(), own, machine: choice.at?.name, reason: choice.reason ?? auto?.reason });
@@ -1404,7 +1407,7 @@ export class Fleet extends EventEmitter<FleetEvents> {
             });
           } catch (error) {
             this.failed(`wake VM with ${bigger.memoryGb} GB`, error, { vmId, provider: vm.provider });
-            this.notResized.add(vmId);
+            this.notResized.set(vmId, Infinity);
           }
         }
         box ??= await wakeAt(sizeOf(vm.provider, vm.size));
@@ -2340,6 +2343,8 @@ export class Fleet extends EventEmitter<FleetEvents> {
       this.traffic.record({ kind: "provider", operation: "archive VM", vmId: id, provider, status: "ok", durationMs: Math.round(performance.now() - started) });
     } catch (error) {
       this.failed("archive VM", error, { vmId: id, provider });
+      // It may well work later, so a VM that was to get more memory asks again then (see `keepSize`).
+      if (!this.store.vm(id)?.checkpoint) this.notResized.set(id, Date.now() + growAgainMs);
     }
     // The checkpoint it woke from last may have been too new to delete when it went to sleep.
     void this.bases.sweep(provider).catch(() => {});
@@ -3008,7 +3013,7 @@ export class Fleet extends EventEmitter<FleetEvents> {
 
   /** Whether a VM can get more memory by sleeping and waking (see `wakeSize`), which its agents may ask for. */
   canGrow(vm: VmRow) {
-    if (!this.settings.get("providers").includes(vm.provider) || this.notResized.has(vm.id)) return false;
+    if (!this.settings.get("providers").includes(vm.provider) || Date.now() < (this.notResized.get(vm.id) ?? 0)) return false;
     if (sizeOf(vm.provider, vm.size).memoryGb >= this.mostMemory(vm.provider)) return false;
     // Repository rules name no size there.
     if (providers[vm.provider].autoSize) return Boolean(this.driver(vm.provider).archive);
@@ -3034,9 +3039,12 @@ export class Fleet extends EventEmitter<FleetEvents> {
     return this.ensure(vmId);
   }
 
-  /** A VM that went to sleep for more memory could not leave its machine, such as one of the user's own: it is not tried again. */
+  /**
+   * A VM that went to sleep for more memory could not leave its machine. One of the user's own never can, so it is not
+   * tried again. One whose disk could not be saved just now is, after `growAgainMs`.
+   */
   keepSize(vmId: string) {
-    this.notResized.add(vmId);
+    if (Date.now() >= (this.notResized.get(vmId) ?? 0)) this.notResized.set(vmId, Infinity);
   }
 
   /**
@@ -4097,7 +4105,8 @@ ${makeWorktreeProgram(checkout, name, branch, base)}`,
     for (const vm of this.store.vms()) {
       if (vm.distrustedAt !== null) continue;
       // A VM that failed while awake may still run. Connected, the idle sweep can put it to sleep.
-      const awake = ["ready", "busy", "starting"].includes(vm.state) || (vm.state === "error" && neverSlept(vm));
+      // So may a spot VM that could not wake: its wait for a machine (see `retryWaiting`) ended with VM Bridge.
+      const awake = ["ready", "busy", "starting"].includes(vm.state) || (vm.state === "error" && (neverSlept(vm) || Boolean(vm.sandboxId && providers[vm.provider].spot)));
       if (awake) void this.ensure(vm.id).catch(() => {});
       else if (vm.state === "sleeping" && mayBeAwake(vm) && !this.reserved(vm.id)) void this.resumeCutShort(vm).catch(() => {});
     }

@@ -373,7 +373,10 @@ fn actions(state: &State, overview: &Overview, vm: &Vm) -> El {
 fn removal(overview: &Overview, vm: &Vm) -> Confirm {
     let action = if vm.existing_machine { "Release" } else { "Delete" };
     let held: Vec<&Project> = projects(overview, vm).collect();
-    let text = if vm.existing_machine {
+    let text = if vm.existing_machine && vm.provider == "aws" {
+        // From an older VM Bridge, whose AWS VMs were instances the user picked.
+        "VM Bridge stops the instance and frees it for another VM. Its disk is kept, but its T3 threads are cleared when a VM uses it again.".into()
+    } else if vm.existing_machine {
         "VM Bridge removes /workspace/.vmbridge from the machine: T3, OpenCode, sign-ins and this VM's threads, with any work in their worktrees that is not pushed. The machine stays on and keeps everything else, such as the repositories in /workspace.".into()
     } else if held.is_empty() {
         "Its disk and any work that is not pushed are lost.".into()

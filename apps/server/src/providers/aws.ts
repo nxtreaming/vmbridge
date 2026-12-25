@@ -175,6 +175,8 @@ const memories: Kept<number> = new Map();
 const stockImages: Kept<Image> = new Map();
 /** The default network's subnet in each zone, by account and region. */
 const subnets: Kept<Map<string, Subnet>> = new Map();
+/** Snapshots AWS kept when it deleted their image, by checkpoint, until they are deleted too. They are billed and nothing else finds them. */
+const leftSnapshots = new Map<string, string[]>();
 
 interface Image {
   id: string;
@@ -859,7 +861,10 @@ export function aws(options: AwsOptions): AwsProvider {
     const { fullMemory, ...labels } = input.labels;
     // Types with much memory have it at half the CPUs, which costs less and takes less of the account's limit.
     if (fullMemory) size.cpu = Math.max(2, size.cpu / 2);
-    const offered = async () => market.offers({ ...size, arch: input.from === undefined ? askedArch(input.labels) : (await found).arch, maxHourly });
+    const zones = lookups.then(([, , { byZone }]) => new Set(byZone.keys()));
+    // `lookups` reports it, also when the offers are never asked for.
+    zones.catch(() => {});
+    const offered = async () => market.offers({ ...size, arch: input.from === undefined ? askedArch(input.labels) : (await found).arch, maxHourly, zones });
     let [[image, sshPublicKey, { byZone, groupId }], offers] = await Promise.all([lookups, offered()]);
     const tags = { [tagKey]: JSON.stringify({ ...labels, [keyLabel]: key }), [launchedKey]: labels.vmbridge ?? "" };
     let fill = input.from !== undefined;
@@ -1003,7 +1008,7 @@ export function aws(options: AwsOptions): AwsProvider {
     // The region in the settings can have changed since.
     const there = from === region ? api : awsApi({ ...options, region: from });
     const [node] = items(await there.ec2("DescribeImages", { "Owner.1": "self", ...filters({ "image-id": [id] }) }), "imagesSet");
-    if (!node) return false;
+    if (!node) return deleteSnapshots(checkpoint, there);
     const snapshots = items(node, "blockDeviceMapping").flatMap((disk) => field(child(disk, "ebs"), "snapshotId") ?? []);
     if (snapshots.length) {
       const disks = items(await there.ec2("DescribeVolumes", filters({ "snapshot-id": snapshots })), "volumeSet");
@@ -1011,16 +1016,24 @@ export function aws(options: AwsOptions): AwsProvider {
         throw fail("A new disk is still filling from this machine image", "unavailable");
       }
     }
-    // In one call, as nothing would find the snapshots once their image is gone.
+    // In one call, as nothing would find the snapshots once their image is gone. Those AWS then keeps are noted.
     const answer = await there.ec2("DeregisterImage", { ImageId: id, DeleteAssociatedSnapshots: "true" });
-    const kept = items(answer, "deleteSnapshotResultSet").filter((result) => field(result, "returnCode") !== "success");
-    for (const result of kept) {
-      const SnapshotId = field(result, "snapshotId");
-      if (!SnapshotId) continue;
+    const kept = items(answer, "deleteSnapshotResultSet").flatMap((result) => (field(result, "returnCode") === "success" ? [] : (field(result, "snapshotId") ?? [])));
+    if (kept.length) leftSnapshots.set(checkpoint, kept);
+    await deleteSnapshots(checkpoint, there);
+    return true;
+  }
+
+  /** Deletes the snapshots left of an image that is gone. Returns whether there were any. */
+  async function deleteSnapshots(checkpoint: string, there: typeof api) {
+    const left = leftSnapshots.get(checkpoint);
+    if (!left) return false;
+    for (const SnapshotId of left) {
       await there.ec2("DeleteSnapshot", { SnapshotId }).catch((error: unknown) => {
         if (!(error instanceof AwsError && error.awsCode === "InvalidSnapshot.NotFound")) throw error;
       });
     }
+    leftSnapshots.delete(checkpoint);
     return true;
   }
 

@@ -120,6 +120,18 @@ describe("spotMarket", () => {
     expect(offers.at(-1)?.type).toBe("m7i.xlarge");
   });
 
+  test("zones a machine cannot start in take no place among the offers", async () => {
+    const cheap = Array.from({ length: 14 }, (_, index) => `m${index}.xlarge`);
+    const fake = fakeMarket({
+      answers: {
+        DescribeInstanceTypes: () => `<instanceTypeSet>${[...cheap, "dear.xlarge"].map((type) => machine(type, 16)).join("")}</instanceTypeSet>`,
+        DescribeSpotPriceHistory: () => `<spotPriceHistorySet>${cheap.map((type) => price(type, "us-east-1a", 0.01)).join("")}${price("dear.xlarge", "us-east-1b", 0.9)}</spotPriceHistorySet>`,
+      },
+    });
+    expect(names(await fake.market().offers(size))).not.toContain("dear.xlarge us-east-1b");
+    expect(names(await fake.market().offers({ ...size, zones: Promise.resolve(new Set(["us-east-1b"])) }))).toEqual(["dear.xlarge us-east-1b"]);
+  });
+
   test("asks AWS once for launches close together", async () => {
     const fake = fakeMarket();
     await Promise.all([fake.market().offers(size), fake.market().offers(size)]);

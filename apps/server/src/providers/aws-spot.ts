@@ -27,6 +27,8 @@ export interface SpotNeed {
   arch: CpuArch;
   /** USD an hour. Offers above it are left out. */
   maxHourly?: number;
+  /** The zones a machine can start in. Absent: all. */
+  zones?: Promise<ReadonlySet<string>>;
 }
 
 export interface SpotMarket {
@@ -269,15 +271,17 @@ export function spotMarket({
   }
 
   return {
-    async offers({ cpu, memoryMb, arch, maxHourly }) {
+    async offers({ cpu, memoryMb, arch, maxHourly, zones }) {
       const size = `${place} ${arch} ${cpu} ${memoryMb}`;
-      const [rates, priced] = await Promise.all([
+      const [rates, everywhere, usable] = await Promise.all([
         optional(kept(rateStore, place, day, readRates)),
         kept(typeStore, `${place} ${arch} ${cpu}`, day, () => readTypes(cpu, arch)).then((types) => {
           const fitting = types.filter(({ memoryGb }) => memoryGb * 1024 >= memoryMb && memoryGb * 1024 <= memoryMb * 4);
           return kept(priceStore, size, 10 * minute, () => readPrices(fitting));
         }),
+        zones,
       ]);
+      const priced = usable ? everywhere.filter(({ zone }) => usable.has(zone)) : everywhere;
       const machine = `spot machine with ${cpu} CPUs and ${memoryMb / 1024} GB of memory`;
       if (priced.length === 0) throw new SandboxError(`AWS has no ${machine} in ${region}`, { code: "unavailable", provider: "aws" });
       const offers = maxHourly === undefined ? priced : priced.filter(({ hourly }) => hourly <= maxHourly);

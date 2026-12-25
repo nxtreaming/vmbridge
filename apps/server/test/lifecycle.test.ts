@@ -2026,6 +2026,18 @@ describe("a VM whose machine is deleted and disk kept as a checkpoint", () => {
     expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb2", checkpoint: null });
   });
 
+  test("one that waits for a machine as VM Bridge stops is tried again on the next start", async () => {
+    const { fleet, newFleet, store, id, machine } = await sleeping();
+    machine.full = true;
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    fleet.close();
+    machine.full = false;
+    const restarted = newFleet();
+    restarted.onConnect = async () => {};
+    await restarted.resume();
+    await until(() => store.vm(id)?.state === "ready");
+  });
+
   test("a VM asleep after a failed wake is stored away too", async () => {
     const { fleet, store, id, vm } = await sleeping();
     store.updateVm(id, { state: "error", error: "T3 did not start." });
@@ -4692,6 +4704,28 @@ describe("a spot VM that can leave its machine", () => {
     fleet.emit("wantsMemory", id, true);
     await Bun.sleep(20);
     expect(events).toHaveLength(4);
+  });
+
+  test("when its disk could not be saved it goes on at the size it has, and may grow an hour later", async () => {
+    const { fleet, store, id, driver, events, vm, awake } = await spotVm();
+    Object.assign(driver, { archive: async () => Promise.reject(new Error("AWS did not answer.")) });
+    fleet.emit("wantsMemory", id, true);
+    await until(() => events.includes("wake 4x16"));
+    await awake();
+    expect(vm()).toMatchObject({ size: "4x16", sandboxId: "sb1" });
+    expect(fleet.canGrow(store.vm(id)!)).toBe(false);
+    setSystemTime(Date.now() + 61 * minute);
+    try {
+      expect(fleet.canGrow(store.vm(id)!)).toBe(true);
+      // One whose disk can never be saved is not asked again.
+      Object.assign(driver, { archive: async () => null });
+      fleet.emit("wantsMemory", id, true);
+      await until(() => events.filter((event) => event === "wake 4x16").length === 2);
+      setSystemTime(Date.now() + 61 * minute);
+      expect(fleet.canGrow(store.vm(id)!)).toBe(false);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("an account that may not run a bigger machine keeps its work going, and the user is told", async () => {

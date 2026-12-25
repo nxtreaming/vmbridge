@@ -139,13 +139,13 @@ export class Usage {
   sync(now = Date.now(), heartbeat = false) {
     const awake = new Set(this.awake());
     const projects = this.store.projects();
-    const wanted = new Map<string, { name: string; provider: ProviderId; size: VmSize; state: VmUsageState; repos: string[]; hourly: number | null; machine: string | null }>();
+    const wanted = new Map<string, { name: string; provider: ProviderId; size: VmSize; state: VmUsageState; repos: string[]; hourly: number | null; machine: string | null; archived: boolean }>();
     for (const vm of this.store.vms()) {
       const state = this.stateOf(vm, awake);
       if (!state) continue;
       const repos = projects.filter((project) => project.vms.some((entry) => entry.vmId === vm.id)).map((project) => project.url);
       const hourly = state === "awake" ? vm.runningHourly : vm.asleepHourly;
-      wanted.set(vm.id, { name: vm.name, provider: vm.provider, size: vm.size, state, repos, hourly, machine: vm.machine });
+      wanted.set(vm.id, { name: vm.name, provider: vm.provider, size: vm.size, state, repos, hourly, machine: vm.machine, archived: state === "asleep" && vm.checkpoint !== null && hourly === 0 });
     }
 
     this.db.transaction(() => {
@@ -157,8 +157,8 @@ export class Usage {
         const repos = [...new Set([...known, ...(next?.repos ?? [])])];
         if (repos.length !== known.length) this.db.run("UPDATE vm_usage SET repos = ? WHERE id = ?", JSON.stringify(repos), row.id);
         // Its disk was stored away while it slept (see Fleet.archiveSleeping), so from here on it costs less.
-        const archived = next?.state === "asleep" && next.hourly === 0 && Boolean(row.hourly);
-        if (next?.state !== row.state || archived) {
+        // What it cost before stays as it was, also when that is not known.
+        if (next?.state !== row.state || (next.archived && row.hourly !== 0)) {
           this.db.run("UPDATE vm_usage SET ended_at = ?, open = 0 WHERE id = ?", now, row.id);
           continue;
         }

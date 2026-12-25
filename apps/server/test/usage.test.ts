@@ -285,6 +285,18 @@ describe("cost now", () => {
     expect(costOf(usage)).toEqual({ hourly: 0.004, diskOnly: true });
   });
 
+  test("a disk whose price is not known stays unknown for the time before it was stored away", () => {
+    const { store, usage, addVm, wake, sleep } = setup();
+    addVm("a", "aws");
+    store.updateVm("a", { sandboxId: "i-a", lastConnectedAt: 1 });
+    wake("a", 0);
+    sleep("a", hour);
+    store.updateVm("a", { checkpoint: "disk1", asleepHourly: 0 });
+    usage.sync(2 * hour);
+    usage.sync(3 * hour);
+    expect(store.db.all("SELECT hourly, started_at AS at FROM vm_usage WHERE state = 'asleep' ORDER BY id")).toEqual([{ hourly: null, at: hour }, { hourly: 0, at: 2 * hour }]);
+  });
+
   test("a VM on the user's own computer is free awake and asleep, not billed for its disk", () => {
     const { store, usage } = setup();
     store.insertVm({ id: "a", provider: "docker", name: "vm-a", size: "2x4", state: "sleeping", createdAt: 0 });
