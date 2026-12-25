@@ -10,7 +10,7 @@ import { canMove, moving, vmTitle } from "@/lib/vm-status";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { ProviderLogo } from "./brand.tsx";
-import { SizeOption } from "./price.tsx";
+import { hasSizes, SizeOption } from "./price.tsx";
 
 const openers = new Set<(vmId: string) => void>();
 /** Opens the dialog for a VM, from any menu or button. */
@@ -73,7 +73,7 @@ function MoveForm({ vm, overview, onClose }: { vm: VmInfo; overview: Overview; o
               </SelectContent>
             </Select>
           </Field>
-          {!chosen.existingMachines && chosen.sizes.length > 1 && (
+          {hasSizes(chosen) && (
             <Field>
               <FieldLabel htmlFor="move-size">Size</FieldLabel>
               <Select value={size ?? undefined} onValueChange={(value) => setSize(value as VmSize)}>
@@ -107,7 +107,7 @@ function MoveForm({ vm, overview, onClose }: { vm: VmInfo; overview: Overview; o
         <Button variant="outline" onClick={onClose}>
           Cancel
         </Button>
-        <Button disabled={!chosen || action.busy} onClick={() => chosen && void action.run(() => api(`/vms/${vm.id}/move`, { body: { provider: chosen.id, size } })).then((ok) => ok && onClose())}>
+        <Button disabled={!chosen || action.busy} onClick={() => chosen && void action.run(() => api(`/vms/${vm.id}/move`, { body: { provider: chosen.id, size: chosen.autoSize ? undefined : size } })).then((ok) => ok && onClose())}>
           Move
         </Button>
       </DialogFooter>

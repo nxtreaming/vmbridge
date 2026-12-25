@@ -83,7 +83,7 @@ export async function movingVm(from: ProviderId = "boxd") {
   open.push({ dir, stop: cloud.stop });
   const bridge = start(cloud, openDatabase(":memory:"));
   const { settings, store, fleet } = bridge;
-  settings.set("providers", ["boxd", "daytona", "railway", "aws"]);
+  settings.set("providers", ["boxd", "daytona", "railway", "aws", "ssh"]);
   settings.set("defaultProvider", from);
   settings.set("t3Version", "1.0.0");
 

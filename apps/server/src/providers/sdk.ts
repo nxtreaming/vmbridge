@@ -74,7 +74,8 @@ export function sdkDriver(options: SdkDriverOptions): Driver {
         (from && !options.sizeOnRestore) || sized || !provider.capabilities.has("size")
           ? undefined
           : { cpu: input.size.vcpus, memoryMb: input.size.memoryGb * 1024, diskGb: input.size.diskGb },
-      labels: input.labels,
+      // The SDK has no option for these, so the driver reads them from their labels.
+      labels: { ...input.labels, ...(input.arch && { arch: input.arch }), ...(input.fullMemory && { fullMemory: "true" }) },
       ports: input.ports,
       // The SDK refuses this where it cannot be enforced, and deletes the VM when the provider does not confirm it.
       network: input.hosts && { allow: input.hosts },

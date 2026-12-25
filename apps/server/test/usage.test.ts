@@ -276,7 +276,9 @@ describe("cost now", () => {
     expect(costOf(usage)).toEqual({ hourly: null, diskOnly: false });
     store.updateVm("a", { runningHourly: 0.09, asleepHourly: 0.004 });
     expect(costOf(usage)).toEqual({ hourly: 0.09, diskOnly: false });
-    // AWS took it back.
+    store.updateVm("a", { onDemandHourly: 0.2 });
+    expect(costOf(usage)).toEqual({ hourly: 0.09, onDemand: 0.2, diskOnly: false });
+    // AWS took it back, so an ordinary one of its kind says nothing about what it costs now.
     awake.delete("a");
     store.updateVm("a", { state: "error" });
     waiting.add("a");

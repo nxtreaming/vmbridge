@@ -137,7 +137,7 @@ export async function removeVm(names: string[], options: VmOptions) {
 /** Asks in the dashboard's words. */
 async function confirmed(vm: DeviceVm) {
   const what = vm.existingMachine
-    ? releaseWarning(vm.provider)
+    ? releaseWarning()
     : `${vm.projects.length ? `It holds ${list(vm.projects.map(({ title }) => title))}. ` : ""}Its disk and any work that is not pushed are lost.`;
   const question = createInterface({ input: process.stdin, output: process.stderr });
   // Ctrl+C and Ctrl+D close it without an answer, and without ending the line.

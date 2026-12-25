@@ -79,8 +79,7 @@ A CI job signs in with VMBRIDGE_URL, the address of VM Bridge, and VMBRIDGE_TOKE
 VM Bridge listens on this machine and on Tailscale. Turn on the local network in Settings > Addresses,
 or pass --host (or set VMBRIDGE_HOST) to listen on one address only: --host 0.0.0.0 is every network.
 Behind a proxy that serves VM Bridge on its own address, such as Railway, set VMBRIDGE_PUBLIC_URL to that address.
-Three providers are experimental. To use one, add its flag to run or service install, or set its variable to 1:
-  --enable-aws-provider      VMBRIDGE_ENABLE_AWS_PROVIDER      EC2 instances you already have
+Two providers are experimental. To use one, add its flag to run or service install, or set its variable to 1:
   --enable-docker-provider   VMBRIDGE_ENABLE_DOCKER_PROVIDER   Docker on this machine
   --enable-ssh-provider      VMBRIDGE_ENABLE_SSH_PROVIDER      Your own Linux machines, over SSH
 The password can also come from VMBRIDGE_PASSWORD. Data lives in ${dataDir()}.
@@ -162,7 +161,7 @@ function keyNotice(location: string) {
   console.log("Back it up. Without it, they have to be entered again.");
 }
 
-const experimentalProviders = ["aws", "docker", "ssh"] as const;
+const experimentalProviders = ["docker", "ssh"] as const;
 type ExperimentalFlag = `enable-${(typeof experimentalProviders)[number]}-provider`;
 const experimentalVariable = (id: string) => `VMBRIDGE_ENABLE_${id.toUpperCase()}_PROVIDER`;
 
@@ -318,6 +317,7 @@ async function main() {
       size: { type: "string" },
       vm: { type: "string" },
       rm: { type: "boolean" },
+      // Does nothing since AWS stopped being experimental. Services installed before then still pass it.
       "enable-aws-provider": { type: "boolean" },
       "enable-docker-provider": { type: "boolean" },
       "enable-ssh-provider": { type: "boolean" },

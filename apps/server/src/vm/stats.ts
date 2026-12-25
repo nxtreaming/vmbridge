@@ -25,6 +25,7 @@ echo @cpu.max; cat $cg/cpu.max
 echo @nproc; nproc || getconf _NPROCESSORS_ONLN
 echo @df; df -Pk ${checkoutRoot}
 echo @need-memory; [ -e ${needMemoryPath} ] && echo 1
+echo @oom; cat /proc/sys/kernel/random/boot_id; grep -E '^(oom_kill|allocstall)' /proc/vmstat
 sleep 1
 cpu 1
 echo @gpu; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits
@@ -146,6 +147,17 @@ export function parseStats(output: string, at: number): VmStats {
 }
 
 /**
+ * How often the kernel killed a program for lack of memory since it started, and how often one had to wait for memory
+ * because the whole machine was short of it. That one stays the same when only a container on it reached its own limit.
+ */
+function oom(parts: Map<string, string>) {
+  const [boot, ...lines] = (parts.get("oom") ?? "").trim().split("\n");
+  const counts = lines.map((line) => line.split(" "));
+  const sum = (prefix: string) => counts.reduce((total, [name, count]) => total + (name?.startsWith(prefix) ? Number(count) : 0), 0);
+  return boot && lines.length ? { boot, kills: sum("oom_kill"), stalls: sum("allocstall") } : null;
+}
+
+/**
  * The latest reading of each awake VM. Only connected VMs are read, so a reading never wakes one, and
  * a slow or failed reading keeps the last good one. Readings go when a VM sleeps or disconnects.
  */
@@ -154,6 +166,8 @@ export class Stats {
   /** Disk survives sleep, so its last reading still tells whether a sleeping VM has room for more work. */
   private readonly disks = new Map<string, Usage>();
   private readonly reading = new Map<string, Promise<VmStats | null>>();
+  /** Kept while a VM is offline: running out of memory can take the connection down with it. */
+  private readonly ooms = new Map<string, NonNullable<ReturnType<typeof oom>>>();
 
   constructor(
     private readonly fleet: Fleet,
@@ -193,12 +207,23 @@ export class Stats {
         }
         this.store.raisePeak(vmId, stats.memory, stats.cpu?.usage ?? null, stats.at);
         this.fleet.emit("changed");
-        if (sections(result.stdout).has("need-memory")) this.fleet.emit("wantsMemory", vmId);
+        const parts = sections(result.stdout);
+        const ranOut = this.ranOut(vmId, parts);
+        if (parts.has("need-memory")) this.fleet.emit("wantsMemory", vmId);
+        else if (ranOut) this.fleet.emit("wantsMemory", vmId, true);
         return stats;
       })().finally(() => this.reading.delete(vmId));
       this.reading.set(vmId, flight);
     }
     return flight;
+  }
+
+  /** Whether a VM's kernel killed a program for lack of memory since the last reading. */
+  private ranOut(vmId: string, parts: Map<string, string>) {
+    const now = oom(parts);
+    const before = this.ooms.get(vmId);
+    if (now) this.ooms.set(vmId, now);
+    return Boolean(now && before?.boot === now.boot && now.kills > before.kills && now.stalls > before.stalls);
   }
 
   async sampleAll() {

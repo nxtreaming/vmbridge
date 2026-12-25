@@ -75,7 +75,7 @@ export function vmStatus(vm: VmInfo, now: number): VmStatus {
   if (vm.movedTo && vm.state === "sleeping") return { kind: "asleep", label: "Old VM, asleep", detail: `Moved to ${vm.movedTo}` };
   switch (vm.state) {
     case "provisioning":
-      // A VM on a machine the user already has (AWS) is started, never created.
+      // A VM on a machine the user already has (SSH) is started, never created.
       return { kind: "starting", label: vm.existingMachine ? "Starting" : "Creating", detail: step ?? latest };
     case "starting":
       return { kind: "starting", label: "Starting", detail: step ?? latest };
@@ -172,7 +172,7 @@ export const canWake = (vm: VmInfo) => !vm.distrusted && !moving(vm) && !vm.move
 export const startAction = (vm: VmInfo): "wake" | "create" | null => (canWake(vm) ? "wake" : vm.state === "error" && vm.sandboxId === null && !vm.distrusted ? "create" : null);
 export const startLabel = (vm: VmInfo) => (vm.state === "error" && !mayStillRun(vm) ? "Try again" : "Wake");
 
-/** Deleting a VM on a machine the user already has (AWS) keeps the machine, so it is a release. */
+/** Deleting a VM on a machine the user already has (SSH) keeps the machine, so it is a release. */
 export const removeLabel = (vms: VmInfo[]) => (vms.length > 0 && vms.every((vm) => vm.existingMachine) ? "Release" : "Delete");
 
 /** `sleep` and `restart` are refused while something runs on the VM. The `-now` ones are not, and `sleep-when-done` waits for it. */
@@ -195,6 +195,13 @@ export function costNow(cost: VmCost) {
   if (cost.hourly === null) return "Unknown";
   if (cost.hourly === 0) return "Free";
   return cost.hourly < 0.001 ? "<$0.001/h" : `${hourly.format(cost.hourly)}/h`;
+}
+
+/** What an ordinary machine like this spot one costs, such as "$0.202/h, 68% saved". Null when that is not known or not more. */
+export function onDemandPrice({ hourly: now, onDemand }: VmCost) {
+  if (now === null || !onDemand) return null;
+  const saved = Math.round((1 - now / onDemand) * 100);
+  return saved > 0 ? `${hourly.format(onDemand)}/h, ${saved}% saved` : null;
 }
 
 /** What the fleet costs per hour now. `unknown` VMs have no known price and are not in `hourly`. */

@@ -43,17 +43,17 @@ const published: Record<ProviderId, Published> = {
     plans: "Prepaid wallet, billed per minute. $5 free credit when a card is added, and up to 32 GB of memory awake at once until the first top-up.",
     caveat: "These are US prices. In Europe and Mumbai CPU and memory cost 2.5 times as much, and your costs use that for the VMs there.",
   },
-  // The user's own instances: VM Bridge reads each one's price from AWS when it wakes (see providers/aws.ts).
+  // Spot prices change by the hour and by zone: VM Bridge reads each machine's when it wakes (see providers/aws.ts).
   aws: {
-    source: "https://aws.amazon.com/ec2/pricing",
-    asOf: "2026-11-23",
+    source: "https://aws.amazon.com/ec2/spot/pricing",
+    asOf: "2026-12-25",
     running: null,
     asleep: null,
     storageGibMonth: null,
-    sleeping: "A stopped instance pays only for its disks (EBS) and any public IPv4 address it keeps.",
-    snapshots: "Not used by VM Bridge.",
-    plans: "Your AWS account's prices. VM Bridge reads each instance's on-demand or spot price, its disks and its public IPv4 address.",
-    caveat: "Costs use the price when each VM woke. Spot prices change while it runs, and data transfer is left out.",
+    sleeping: "A sleeping VM pays only for its disk. After a day asleep VM Bridge keeps a snapshot of the disk instead, which costs less, and deletes the machine.",
+    snapshots: "Billed per GB of data they hold, by the month.",
+    plans: "Your AWS account's spot prices. VM Bridge reads the price of each VM's machine, its disk and its public IPv4 address.",
+    caveat: "Costs use the price when each VM woke. Spot prices change while it runs, and snapshots and data transfer are left out.",
   },
   boat: {
     source: "https://docs.boat.dev/pricing",

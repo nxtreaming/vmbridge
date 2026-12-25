@@ -15,7 +15,8 @@ describe("sizes", () => {
       expect(ids).toContain(defaultSize);
       const ordered = sizes.toSorted((a, b) => a.vcpus - b.vcpus || a.memoryGb - b.memoryGb);
       expect(ids).toEqual(ordered.map((size) => size.id));
-      for (const size of Object.values(legacySizes[id] ?? {})) expect(hasSize(id, size)).toBe(true);
+      // A later migration moved AWS's one size on.
+      for (const size of Object.values(legacySizes[id] ?? {})) expect(hasSize(id, id === "aws" && size === "instance" ? "4x16" : size)).toBe(true);
     }
   });
 

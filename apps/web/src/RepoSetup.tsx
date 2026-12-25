@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldError } from "@/components/ui/field";
 import { useAction } from "@/hooks/use-action";
-import { copyText } from "@/lib/clipboard";
 import { setupPrompt } from "@/lib/setup-prompt";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
+import { CopyTextButton } from "./CopyButton.tsx";
 import { ScriptEditor } from "./ScriptEditor.tsx";
 
 /** Which setup script a repository uses, and how installing its tools for new VMs goes. */
@@ -44,21 +44,7 @@ export function SetupStatus({ setup }: { setup: RepoSetup }) {
 
 /** Copies the prompt that has an agent write the repository's vb-init.sh. */
 function CopyPrompt({ repo }: { repo: string }) {
-  const [result, setResult] = useState<"Copied" | "Copy failed" | null>(null);
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="xs"
-      className="shrink-0"
-      onClick={async (event) => {
-        setResult((await copyText(setupPrompt(repo), event.currentTarget)) ? "Copied" : "Copy failed");
-        setTimeout(() => setResult(null), 1500);
-      }}
-    >
-      {result ?? "Copy prompt"}
-    </Button>
-  );
+  return <CopyTextButton value={setupPrompt(repo)} label="Copy prompt" size="xs" className="shrink-0" />;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { SandboxError, type Preview, type SandboxBase } from "@opencoredev/sandbox-sdk";
 import type { Provider, SandboxInfo } from "@opencoredev/sandbox-sdk/provider";
-import type { ProviderFeatures, ProviderField, ProviderId, SelectOption, SpotCapacity, VmShape, VmSize } from "@vmbridge/contracts";
+import type { KeySetup, ProviderFeatures, ProviderField, ProviderId, ProviderLimit, SelectOption, SpotCapacity, VmShape, VmSize } from "@vmbridge/contracts";
 
 /** The provider-neutral sandbox handle: commands, files, background processes, previews. */
 export type Box = SandboxBase<unknown>;
@@ -63,6 +63,21 @@ export interface CreateVm {
   hosts?: string[];
   /** For a router (ComputeSDK), the provider behind it to use, one of `Market.providers`. Absent: the router picks. */
   at?: string;
+  /** The CPU to run on, where the provider has both (see `Driver.cheaperArch`). Absent: x86_64. From a snapshot, that decides. */
+  arch?: CpuArch;
+  /** The size is asked for its memory: fewer CPUs will do, but fail with `quota` when the account's limit leaves no room for that much memory. */
+  fullMemory?: boolean;
+}
+
+export type CpuArch = "x86_64" | "arm64";
+
+/** A time the provider took a spot machine back, said it might soon, or had none of its type to start. */
+export interface MachineTrouble {
+  at: number;
+  /** As in `MachineInfo`, such as "m7i.xlarge, spot". */
+  machine: string;
+  zone: string;
+  kind: "reclaim" | "at_risk" | "no_capacity";
 }
 
 /** What a router (ComputeSDK) can offer a new VM now. */
@@ -93,6 +108,14 @@ export interface MachineInfo {
   runningHourly: number | null;
   /** USD per hour asleep, for the disk kept. */
   asleepHourly: number | null;
+  /** For spot machines, USD per hour awake if it were an ordinary one, counting the same things as `runningHourly`. Absent or null: not one, or not known. */
+  onDemandHourly?: number | null;
+  /** The part of the region it runs in, such as "us-east-1a". Absent: not known, or the provider has none. */
+  zone?: string;
+  /** Absent: x86_64. */
+  arch?: CpuArch;
+  /** Its memory, where that can be less than was asked for. */
+  memoryGb?: number;
   /** For spot machines, the provider's spot capacity for it. Null for others, or when it could not be read. */
   spotCapacity: SpotCapacity | null;
 }
@@ -131,6 +154,21 @@ export interface Driver {
   sleep(box: Box, saved?: (checkpoint: string) => void, saving?: (checkpoint: string) => void): Promise<SleepResult>;
   /** Wakes a sleeping VM. The returned box can have a new ID when the provider restores from a checkpoint. */
   wake(vm: WakeVm): Promise<Box>;
+  /**
+   * The CPU new VMs of `size` are cheaper on now, for one whose repository runs on both (see `runsOnArm` in arm.ts).
+   * Absent: the provider only has x86_64.
+   */
+  cheaperArch?(size: VmShape): Promise<CpuArch>;
+  /**
+   * Whether the provider says this spot machine is likelier than usual to be taken back soon, which can come well before
+   * `reclaiming` does. Cheap to ask often. False for one `archive` cannot leave, such as the user's own. Absent: the
+   * provider never says.
+   */
+  atRisk?(box: Box): Promise<boolean>;
+  /** The account's limit on the machines VMs run on. Null: the credentials may not read it. Absent: the provider has none VM Bridge can read. */
+  limit?(): Promise<ProviderLimit | null>;
+  /** Asks the provider to raise that limit to `vcpus`. */
+  raiseLimit?(vcpus: number): Promise<void>;
   /** Extends provider-side auto-stop timers while agents work. */
   keepAlive(box: Box): Promise<void>;
   /**
@@ -160,6 +198,17 @@ export interface Driver {
    * which it does two minutes ahead. Absent: the provider never does.
    */
   reclaiming?(sandboxIds: string[]): Promise<Set<string>>;
+  /**
+   * Saves a stopped VM's disk as a checkpoint and deletes its sandbox, so that only what is on the disk is billed, and the
+   * next wake may start it on any machine. Null, with nothing changed, when it cannot: the sandbox runs again, or is the
+   * user's own machine. Tells `saved` the checkpoint before the sandbox is deleted, as `sleep` does. Absent: never.
+   */
+  archive?(sandboxId: string, saved: (checkpoint: string) => void): Promise<string | null>;
+  /**
+   * Every checkpoint and base snapshot made for `labels.vmbridge`, with the sandbox it was made from, so that one VM Bridge
+   * stopped before it recorded is found and deleted. Only where such a one is billed.
+   */
+  checkpoints?(labels: Record<string, string>): Promise<{ id: string; sandboxId: string; createdAt: number }[]>;
 }
 
 /** A size of `vcpus` and `memoryGb`, with its usual ID and label. */
@@ -203,7 +252,16 @@ export interface ProviderDefinition {
    */
   idleMinutes?: number;
   /**
-   * Its VMs run on machines the user already has (AWS, SSH): a new VM starts one instead of creating it, and deleting the
+   * VM Bridge picks each VM's size from what its repository needs (see `autoNeed` in picker.ts), whatever the settings
+   * say, and offers no size to pick (AWS).
+   */
+  autoSize?: boolean;
+  /** One base snapshot serves every size (AWS), so only one is built, under the default size. */
+  sharedBase?: boolean;
+  /** Its machines can be taken back, and start again without VM Bridge once there is room (AWS spot instances). */
+  spot?: boolean;
+  /**
+   * Its VMs run on machines the user already has (SSH): a new VM starts one instead of creating it, and deleting the
    * VM frees the machine instead of deleting it. Sizes mean nothing, so none is asked for.
    */
   existingMachines?: boolean;
@@ -214,6 +272,8 @@ export interface ProviderDefinition {
   staysOn?: boolean;
   /** With `existingMachines`: how many VMs its settings allow at once, one for each machine picked. */
   machineCount?(values: Record<string, string>): number;
+  /** Makes the credentials for the user. Absent: they make them by hand. */
+  keySetup?: KeySetup;
   /** The address of a VM's own page at the provider, from its ID and the provider's options. Absent: not known. */
   page?(sandboxId: string, options: Record<string, string>): string;
   /** Hidden in Accounts unless enabled when VM Bridge starts (see `providerEnabled`) or already added. */
@@ -230,6 +290,8 @@ export interface ProviderConfig {
   signIn?: SignIn;
   /** The saved values now, for VMs still open on this driver after they changed (Boat reads its key per request). */
   latest?: () => Record<string, string>;
+  /** What VM Bridge saw the provider do to its spot machines in the last month, newest first, to pick better ones. */
+  trouble?: () => MachineTrouble[];
 }
 
 /** A sign-in that can be connected and disconnected while drivers and their VMs stay open. */

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { raisedLimitVcpus } from "@vmbridge/contracts";
 import { openDatabase } from "../src/bun/sqlite.ts";
 import { dashboardKey, start } from "../src/index.ts";
 import { providers, sizeOf } from "../src/providers/index.ts";
@@ -103,5 +104,73 @@ describe("saving a provider in Accounts", () => {
       rmSync(dir, { recursive: true, force: true });
     }
     // It starts a whole VM Bridge, which takes seconds on a busy machine.
+  }, 30_000);
+
+  test("AWS keeps its region while it has VMs, as those in another one would be out of sight and still billed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vmbridge-regions-"));
+    const key = dashboardKey(dir);
+    await key.set("correct horse battery");
+    key.close();
+    const bridge = await start({ dir, host: "127.0.0.1", port: 0 });
+    const db = openDatabase(join(dir, "main.db"));
+    try {
+      const origin = `http://127.0.0.1:${bridge.port}`;
+      const send = (method: string, path: string, body: unknown, cookie = "") =>
+        fetch(`${origin}/admin/api${path}`, { method, headers: { origin, cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
+      const cookie = (await send("POST", "/login", { key: "correct horse battery" })).headers.get("set-cookie")!.split(";")[0]!;
+      const save = async (region: string) => {
+        const response = await send("PUT", "/providers/aws", { values: { region } }, cookie);
+        return [response.status, ((await response.json()) as { error?: string }).error];
+      };
+      const [usual, other] = providers.aws.fields.find((field) => field.key === "region")!.options!.map((option) => option.value);
+      const store = new Store(db, testEncryption);
+      store.insertVm({ id: "a", provider: "aws", name: "a", size: "4x16", state: "sleeping", createdAt: 0 });
+      expect(await save(other!)).toEqual([400, "You have 1 AWS VM in this region. Delete it before you change the region."]);
+      // Nor is one kept only as a checkpoint left behind.
+      store.updateVm("a", { checkpoint: `${usual}/ami-2` });
+      expect((await save(other!))[0]).toBe(400);
+      // Naming the region it uses anyway changes nothing.
+      expect(await save(usual!)).toEqual([200, undefined]);
+      store.deleteVm("a");
+      // Added only now. No key is saved, so nothing is asked of AWS.
+      new Settings(db).set("providers", ["aws"]);
+      store.saveBase("aws", "4x16", { snapshot: `${usual}/ami-1`, createdAt: 1 });
+      expect(await save(other!)).toEqual([200, undefined]);
+      expect(store.retiredSnapshots("aws")).toEqual([`${usual}/ami-1`]);
+    } finally {
+      db.close();
+      await bridge.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("the limit on spot machines is read and raised only for someone signed in, and raised only when asked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vmbridge-regions-"));
+    const key = dashboardKey(dir);
+    await key.set("correct horse battery");
+    key.close();
+    const { open } = providers.aws;
+    const raised: number[] = [];
+    providers.aws.open = (config) => ({ ...open(config), limit: async () => ({ vcpus: 5, requested: raised[0] ?? null }), raiseLimit: async (vcpus) => void raised.push(vcpus) });
+    const bridge = await start({ dir, host: "127.0.0.1", port: 0 });
+    try {
+      const origin = `http://127.0.0.1:${bridge.port}`;
+      const send = (method: string, path: string, body?: unknown, cookie = "") =>
+        fetch(`${origin}/admin/api${path}`, { method, headers: { origin, cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const cookie = (await send("POST", "/login", { key: "correct horse battery" })).headers.get("set-cookie")!.split(";")[0]!;
+      await send("PUT", "/providers/aws", { values: { accessKeyId: "AKIATEST", secretAccessKey: "test" } }, cookie);
+      expect((await send("GET", "/providers/aws/limit")).status).toBe(401);
+      expect((await send("POST", "/providers/aws/limit", {})).status).toBe(401);
+      expect(await (await send("GET", "/providers/aws/limit", undefined, cookie)).json()).toEqual({ vcpus: 5, requested: null });
+      expect(raised).toEqual([]);
+      expect((await send("POST", "/providers/aws/limit", {}, cookie)).status).toBe(200);
+      expect(raised).toEqual([raisedLimitVcpus]);
+      // Docker has no such limit.
+      expect(await (await send("GET", "/providers/docker/limit", undefined, cookie)).json()).toBeNull();
+    } finally {
+      providers.aws.open = open;
+      await bridge.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 30_000);
 });
