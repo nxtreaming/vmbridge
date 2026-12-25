@@ -233,8 +233,10 @@ describe("commands over gRPC-web", () => {
     const marker = `sleep 31.${process.pid}`;
     const { input } = exec({ command: `${marker} & wait`, timeoutMs: 60_000, signal: AbortSignal.timeout(300) });
     expect(await provider.exec("vm-1", input)).toEqual({ exitCode: null, timedOut: true });
-    const left = Bun.spawnSync(["pgrep", "-f", marker]).stdout.toString().trim();
-    expect(left).toBe("");
+    const left = () => Bun.spawnSync(["pgrep", "-f", marker]).stdout.toString().trim();
+    // A killed process stays listed until the system gets to it.
+    for (let tries = 0; tries < 100 && left(); tries++) await Bun.sleep(20);
+    expect(left()).toBe("");
   });
 });
 

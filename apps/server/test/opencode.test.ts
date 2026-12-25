@@ -16,6 +16,7 @@ import { Traffic } from "../src/traffic.ts";
 import { OpenCodeServer } from "../src/vm/opencode.ts";
 import { openCodeCliVersion } from "../src/vm/runtime.ts";
 import type { Viewer } from "../src/gateway/relay.ts";
+import { freePort } from "./free-port.ts";
 import { testEncryption } from "./key.ts";
 
 const projectPassword = "project-pass-1";
@@ -1601,10 +1602,7 @@ describe("OpenCode gateway", () => {
   });
 
   test("a VM that does not answer gets a fixed error naming nothing of the VM", async () => {
-    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-    const port = closed.port;
-    await closed.stop(true);
-    const { gateway, calls } = setup({ port });
+    const { gateway, calls } = setup({ port: freePort() });
     const response = await send(gateway, "/opencode/p1/api/session", { headers: { authorization: basic(projectPassword) } });
     expect(response.status).toBe(502);
     expect(calls.forgot).toBe(1);

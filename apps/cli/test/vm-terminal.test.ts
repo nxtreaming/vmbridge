@@ -263,18 +263,21 @@ test("an Enter pressed while Pi is starting waits until Pi takes one, with what 
   const client = open({}, "", {}, "pi");
   await client.attach({ pid: 7, history: "root@vm:~# ", sequence: 1 });
   await until("the command", () => client.typed().length === 1);
-  for (const key of ["fix it", "\r"]) {
-    client.type(key);
-    await Bun.sleep(30);
-  }
+  // On a busy machine, keys typed close together reach the client as one.
+  const type = async (...keys: string[]) => {
+    for (const key of keys) {
+      client.type(key);
+      await Bun.sleep(100);
+    }
+  };
+  await type("fix it", "\r");
   client.event({ type: "output", data: marker + plain.started.slice(0, at), sequence: 2 });
   await until("the text", () => client.typed().length === 2);
   // Pi waits for what the terminal says about its colors.
   const color = "\x1b]11;rgb:0000/0000/0000\x07";
-  for (const key of ["and", color, "\r"]) {
-    client.type(key);
-    await Bun.sleep(30);
-  }
+  client.type(color);
+  await until("the answer about colors", () => client.typed().length === 3);
+  await type("and", "\r");
   expect(client.typed().slice(1)).toEqual(["fix it", color]);
   client.event({ type: "output", data: plain.started.slice(at), sequence: 3 });
   await until("the rest", () => client.typed().length === 5);
@@ -796,6 +799,7 @@ test("the key after an Enter does not come right behind it, which Grok would tak
 test("the second Ctrl+Q takes Grok's screen away at once, and Grok need not wait for this terminal's answer as it ends", async () => {
   const client = await startedGrok();
   client.type("\x1b[113;5u");
+  await until("the first Ctrl+Q", () => client.typed().includes("\x1b[113;5u"));
   client.event({ type: "output", data: usual.answered + usual.asking, sequence: 3 });
   await client.sees("press again");
   await Bun.sleep(50);

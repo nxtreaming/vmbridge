@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { copyPath, databasePath, inspectDatabase, openDatabase, version } from "@vmbridge/server";
 import { copyDatabase } from "../../server/src/bun/backups.ts";
+import { freePort } from "../../server/test/free-port.ts";
 import { runningPid } from "../src/process.ts";
 import { previousPath, undoUpdate } from "../src/undo.ts";
 import { restart } from "../src/update.ts";
@@ -36,9 +37,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "vmbridge-undo-"));
   process.env.VMBRIDGE_HOME = dir;
   program = join(dir, "program");
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  port = probe.port!;
-  await probe.stop();
+  port = freePort();
   const db = openDatabase(databasePath());
   db.run("INSERT INTO settings (key, value) VALUES ('kept', '1')");
   db.close();

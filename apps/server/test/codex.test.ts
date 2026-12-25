@@ -17,6 +17,7 @@ import { Store } from "../src/store.ts";
 import { Traffic } from "../src/traffic.ts";
 import { codexBusy, codexFolders, codexPort, startCodex, stopCodex } from "../src/vm/codex.ts";
 import type { Viewer } from "../src/gateway/relay.ts";
+import { freePort } from "./free-port.ts";
 import { testEncryption } from "./key.ts";
 
 const projectPassword = "project-pass-1";
@@ -266,9 +267,7 @@ describe("Codex's server on the VM", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "vmb-codex-"));
-    const free = Bun.serve({ port: 0, fetch: () => new Response() });
-    port = free.port!;
-    free.stop(true);
+    port = freePort();
     outputs = [];
     for (const folder of ["bin", ".vmbridge/codex"]) mkdirSync(join(dir, folder), { recursive: true });
     writeFileSync(join(dir, ".vmbridge/env"), `export CODEX_HOME=${codexHome()}\n`);
