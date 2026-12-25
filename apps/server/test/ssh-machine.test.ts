@@ -244,8 +244,23 @@ describe.skipIf(!usable)("a VM on a machine reached over SSH", () => {
     await expect(vm.destroy(box.id)).rejects.toThrow(`Run this there, then delete the VM again: sudo rm -rf ${folder}`);
     expect((await vm.list(labels)).map(({ id }) => id)).toEqual([box.id]);
     chmodSync(join(folder, "t3/root-owned"), 0o700);
-    await Promise.all([vm.destroy(box.id), vm.destroy(box.id)]);
+    // Several at once: each finds the folder at another point of its removal.
+    await Promise.all(Array.from({ length: 6 }, () => vm.destroy(box.id)));
     expect(existsSync(folder)).toBe(false);
+  });
+
+  test("a delete leaves the VM that took the machine while it was stopping things", async () => {
+    const vm = open();
+    const box = await vm.create(input());
+    // Stands in for T3: once told to stop, the machine is another VM's.
+    mkdirSync(join(folder, "procs/t3"), { recursive: true });
+    const pid = join(folder, "procs/t3/pid");
+    writeFileSync(join(folder, "t3.sh"), `trap 'sed -i s/abcdef012345/fedcba543210/ "${folder}/claim.json"; exit' TERM\necho $$ > "${pid}"\nwhile :; do sleep 0.05; done`);
+    started.push(Bun.spawn(["setsid", "bash", join(folder, "t3.sh")]));
+    await until(() => existsSync(pid) && readFileSync(pid, "utf8").endsWith("\n"));
+
+    await vm.destroy(box.id);
+    expect((await vm.list(labels)).map(({ id }) => id)).toEqual([`${address}#fedcba543210`]);
   });
 
   test("a folder VM Bridge did not claim is never used or removed", async () => {

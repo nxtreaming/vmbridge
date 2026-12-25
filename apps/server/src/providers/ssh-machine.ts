@@ -210,7 +210,8 @@ function sshMachines(options: SshMachineOptions): SshMachineProvider {
       const { address, key } = splitId(id);
       transport.close(address);
       try {
-        await script(address, ifOurs(key, `${settleScript}\n${stopScript}\n${removeScript}`));
+        // Stopping takes a while, and another delete may finish meanwhile and a new VM move in, so it checks again.
+        await script(address, ifOurs(key, `${settleForDelete}\n${stopScript}\n${ifOurs(key, removeScript)}`));
         deleted.add(id);
       } catch (error) {
         const away = error instanceof SandboxError && (error.code === "unavailable" || error.code === "auth");
@@ -281,12 +282,15 @@ for port in ${ports.join(" ")}; do
 done`;
 
 /** After the machine restarted, the process numbers on record belong to others: forgets them, so none is stopped. */
-const settleScript = `now="$(cat /proc/sys/kernel/random/boot_id) $(cut -d' ' -f22 /proc/1/stat 2>/dev/null || true)"
+const settle = (note: string) => `now="$(cat /proc/sys/kernel/random/boot_id) $(cut -d' ' -f22 /proc/1/stat 2>/dev/null || true)"
 if [ "$(cat "$folder/boot" 2>/dev/null || true)" != "$now" ]; then
   rm -rf "$folder/procs"
   rm -f "$folder/opencode/server.pid" "$relay"
-  printf %s "$now" > "$folder/boot"
+  ${note}
 fi`;
+const settleScript = settle('printf %s "$now" > "$folder/boot"');
+/** For a delete, which notes nothing in the folder: another delete of the same VM may be removing it. */
+const settleForDelete = settle("");
 
 /** Takes the machine for a VM, in one step: the folder appears with its claim in it, or was there first. */
 const claimScript = (key: string, text: string, ports: number[]) => `${ifOurs(key, "exit 0")}
@@ -314,7 +318,7 @@ stop() {
 }
 if [ -f "$folder/procs/t3/pid" ] && [ ! -e "$folder/procs/t3/exit" ]; then
   stop "$(cat "$folder/procs/t3/pid")"
-  [ -e "$folder/procs/t3/exit" ] || printf 143 > "$folder/procs/t3/exit"
+  [ -e "$folder/procs/t3/exit" ] || printf 143 > "$folder/procs/t3/exit" || [ ! -d "$folder/procs/t3" ]
 fi
 stop "$(cat "$folder/opencode/server.pid" 2>/dev/null || true)"
 rm -f "$folder/opencode/server.pid"
