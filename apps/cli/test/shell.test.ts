@@ -132,6 +132,8 @@ describe("vb shell", () => {
   test("ends with the reason once the VM is not trusted, and does not open again", async () => {
     const shell = await open();
     shell.type("sleep 1000\r");
+    // Keys still on their way would end the shell with an error of their own.
+    await shell.shown("sleep 1000");
     expect((await bridge.dashboard(`/vms/${vm.id}/distrust`, {})).status).toBe(200);
     expect(await shell.end()).toContain(`${vm.name} is marked as not trusted, so VM Bridge does not use it.`);
     expect(await shell.end()).toEndWith("same settings, code 1");

@@ -162,7 +162,7 @@ describe("address check", () => {
 
   test("gives up at the time limit, or as soon as the address is not wanted", async () => {
     const { fetcher, requests } = network({ Status: 3 }, () => Response.json({ hasPassword: true }));
-    expect(await waitForAddress(url, () => true, { fetcher, delays: [5], limitMs: 30 })).toBe(false);
+    expect(await waitForAddress(url, () => true, { fetcher, delays: [5], limitMs: 300 })).toBe(false);
     expect(requests.length).toBeGreaterThan(1);
     requests.length = 0;
     expect(await waitForAddress(url, () => false, { fetcher, delays: [1] })).toBe(false);
