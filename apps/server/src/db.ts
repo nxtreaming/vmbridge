@@ -652,6 +652,20 @@ export const migrations = [
     PRIMARY KEY (project_id, day)
   );
   `,
+  // AWS had one size, the machine the user picked. It now has real ones, picked by VM Bridge, so a saved choice of the old
+  // one goes. VMs on such a machine keep it under the size new VMs usually get.
+  `
+  ${["vms", "vm_usage", "snapshot_usage", "vm_events", "vm_moves", "base_snapshots"].map((table) => `UPDATE ${table} SET size = '4x16' WHERE provider = 'aws' AND size = 'instance';`).join("\n  ")}
+  UPDATE settings SET value = json_remove(value, '$.aws') WHERE key = 'vmSizes';
+  UPDATE settings SET value = replace(value, '"size":"instance"', '"size":null') WHERE key = 'repoRules';
+  `,
+  // More about the machine of a VM: what a spot one would cost as an ordinary one, its zone, and its CPU.
+  `
+  ALTER TABLE vms ADD COLUMN on_demand_hourly REAL;
+  ALTER TABLE vms ADD COLUMN zone TEXT;
+  ALTER TABLE vms ADD COLUMN arch TEXT NOT NULL DEFAULT 'x86_64';
+  ALTER TABLE vm_events ADD COLUMN zone TEXT;
+  `,
 ];
 
 /**

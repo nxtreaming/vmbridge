@@ -17,7 +17,7 @@ const perMonth = (hourly: number) => `${new Intl.NumberFormat(undefined, { style
 
 const prefix = { exact: "", most: "up to ", least: "from " };
 
-/** Such as "$0.036/h awake, free asleep". Null on a user's own machines (AWS), which have no price by size. */
+/** Such as "$0.036/h awake, free asleep". Null without a published price, as on AWS, whose spot prices move. */
 export function sizePrice({ runningHourly, asleepHourly }: PricedSize, { priceIs, asleepDiskOnly }: Priced) {
   if (runningHourly === null) return null;
   if (runningHourly === 0 && asleepHourly === 0) return "Free";
@@ -26,6 +26,9 @@ export function sizePrice({ runningHourly, asleepHourly }: PricedSize, { priceIs
   if (asleepHourly === 0) return `${awake}, ${asleepDiskOnly ? "disk only" : "free"} asleep`;
   return `${awake}, ${priceIs === "most" ? "up to " : ""}${perMonth(asleepHourly)} asleep`;
 }
+
+/** Whether there are sizes to pick from: not on the user's own machines (SSH), nor where VM Bridge picks (AWS). */
+export const hasSizes = (provider: ProviderInfo) => !provider.existingMachines && !provider.autoSize && provider.sizes.length > 1;
 
 /** A size to pick, with its price. The closed menu shows the size alone, as it has no room for both. */
 export function SizeOption({ size, provider }: { size: PricedSize; provider: Priced }) {

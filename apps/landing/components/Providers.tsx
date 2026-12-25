@@ -18,12 +18,12 @@ const seats = (radii: number[]) =>
     return { provider, x, y, spoke: `M50 50 L ${x} ${y}` };
   });
 
-const ring = seats([38]);
-/** Fourteen names do not fit side by side on a phone, so every second seat moves in. */
+const ring = seats([43]);
+/** Fifteen names do not fit side by side on a phone, so every second seat moves in. */
 const staggered = seats([42, 25]);
 
 /**
- * The fourteen providers on a ring around the bridge mark: the ring is the whole demo.
+ * The fifteen providers on a ring around the bridge mark: the ring is the whole demo.
  * Title and body sit in the left column at xl; the ring fills the right and stays
  * visible, centred, at every width. Nodes are sized so neighbours never overlap.
  */
@@ -56,7 +56,7 @@ function Ring({ spots, shown, packets, className }: { spots: typeof ring; shown:
         <circle
           cx={50}
           cy={50}
-          r={38}
+          r={43}
           fill="none"
           stroke="rgb(255 255 255 / 0.22)"
           strokeDasharray="0.6 1.6"

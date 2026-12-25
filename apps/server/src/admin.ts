@@ -25,6 +25,7 @@ import {
   type AccessReport,
   type DeviceAccess,
   type AgentProfile,
+  raisedLimitVcpus,
 } from "@vmbridge/contracts";
 import { analyticsReport } from "./analytics.ts";
 import { InvalidSignIn, type AgentAuth, type TokenInput } from "./agent-auth/profiles.ts";
@@ -415,7 +416,7 @@ export class Admin {
         const shown = providerIds.filter((provider) => providerEnabled(provider) || settings.get("providers").includes(provider));
         const problems = this.deps.traffic.problems();
         const failures = store.vmFailures(Date.now() - 7 * 86_400_000);
-        return json(shown.map((provider): ProviderListing => ({ ...this.providerInfo(provider, problems), wake: usualWake(store, provider), failures: failures.get(provider) ?? 0 })));
+        return json(shown.map((provider): ProviderListing => ({ ...this.providerInfo(provider, problems), wake: usualWake(store, provider), failures: failures.get(provider) ?? 0, keySetup: providers[provider].keySetup ?? null })));
       }
       if (!isProvider(id)) return json({ error: "Unknown provider." }, 404);
       const definition = providers[id];
@@ -428,6 +429,16 @@ export class Admin {
           const value = (values as Record<string, unknown>)[field.key];
           if (value === undefined) continue;
           if (value !== null && typeof value !== "string") throw new BadRequest(`${field.label} must be text.`);
+        }
+        const { region } = values as { region?: string | null };
+        if (definition.spot && region !== undefined) {
+          const regionOf = (saved?: string | null) => saved?.trim() || definition.fields.find(({ key }) => key === "region")?.options?.[0]?.value;
+          // Machines are only seen in the region of the settings, so those left in the old one would be billed unseen.
+          if (regionOf(region) !== regionOf(options.region)) {
+            const held = store.vms().filter((vm) => vm.provider === id && vm.state !== "gone").length;
+            if (held) throw new BadRequest(`You have ${held} ${definition.label} ${held === 1 ? "VM" : "VMs"} in this region. Delete ${held === 1 ? "it" : "them"} before you change the region.`);
+            if (fleet.bases.running(id) || store.builders(id).length) throw new BadRequest(`${definition.label} is still setting up in this region. Change it once that is done.`);
+          }
         }
         for (const field of definition.fields) {
           const value = (values as Record<string, string | null | undefined>)[field.key];
@@ -461,6 +472,14 @@ export class Admin {
       if (action === "options" && method === "GET") {
         const field = new URL(request.url).searchParams.get("field") ?? "";
         return json(await fleet.driver(id).options(field));
+      }
+      if (action === "limit") {
+        const driver = fleet.driver(id);
+        if (method === "GET") return json((await driver.limit?.()) ?? null);
+        if (method === "POST" && driver.raiseLimit) {
+          await driver.raiseLimit(raisedLimitVcpus);
+          return json({ ok: true });
+        }
       }
       if (action === "add" && method === "POST") {
         if (!providerEnabled(id)) throw new BadRequest(`Start VM Bridge with --enable-${id}-provider first.`);
@@ -1067,6 +1086,7 @@ export class Admin {
       website: definition.website,
       fields: definition.fields,
       existingMachines: definition.existingMachines === true,
+      autoSize: definition.autoSize === true,
       features: definition.features,
       sizes: pricedSizes(id),
       priceIs: priceIs(id),
@@ -1208,6 +1228,7 @@ export class Admin {
           providerPage: (vm.sandboxId && !vm.checkpoint && providers[vm.provider].page?.(vm.sandboxId, settings.get("providerOptions")[vm.provider] ?? {})) || null,
           size: vm.size,
           sizeLabel: machineLabel(vm),
+          arm: vm.arch === "arm64",
           reason: vm.reason,
           existingMachine: providers[vm.provider].existingMachines === true,
           state: vm.state === "ready" && openCodeWorking ? "busy" : vm.state,

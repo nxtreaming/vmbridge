@@ -350,3 +350,48 @@ test("an install with only Kubi has no provider left, and keeps T3's config and 
   expect(analytics.sizes).toMatchObject([{ provider: "kubi", label: "4 vCPU, 8 GB" }]);
   db.close();
 });
+
+test("AWS's one size becomes the size new VMs usually get, and a saved choice of it goes", () => {
+  const db = openBefore("json_remove(value, '$.aws')");
+  insertVm(db, { id: "a", provider: "aws", name: "a", size: "instance", state: "sleeping" });
+  insertEvent(db, { id: "a", provider: "aws", size: "instance" }, "create");
+  db.run("INSERT INTO base_snapshots (provider, size, snapshot, created_at) VALUES ('aws', 'instance', 'base', 0)");
+  db.exec(`INSERT INTO settings (key, value) VALUES
+    ('vmSizes', '{"aws":"instance","boxd":"4x16"}'),
+    ('repoRules', '[{"repo":"acme/api","provider":"aws","size":"instance"},{"repo":"acme/web","provider":"boxd","size":"4x16"}]')`);
+  migrate(db);
+  const store = new Store(db, testEncryption);
+  const settings = new Settings(db);
+  expect(store.vm("a")?.size).toBe("4x16");
+  expect(db.all("SELECT size FROM vm_events")).toEqual([{ size: "4x16" }]);
+  expect(store.base("aws", "4x16")?.snapshot).toBe("base");
+  expect(settings.get("vmSizes")).toEqual({ boxd: "4x16" });
+  expect(settings.get("repoRules").map((rule) => [rule.provider, rule.size])).toEqual([["aws", null], ["boxd", "4x16"]]);
+});
+
+test("a size saved from before AWS had real ones never comes back as the old one", () => {
+  const db = openDatabase(":memory:");
+  db.exec(`INSERT INTO settings (key, value) VALUES
+    ('providers', '["aws"]'), ('vmSize', '"small"'),
+    ('repoRules', '[{"repo":"acme/api","provider":"aws","size":"large"}]')`);
+  const settings = new Settings(db);
+  expect(settings.get("vmSizes")).toEqual({ aws: "4x16" });
+  expect(settings.get("repoRules")[0]?.size).toBe("4x16");
+});
+
+test("a provider hears of a month of trouble with its machines, newest first, and only where both machine and zone are known", () => {
+  const store = new Store(openDatabase(":memory:"), testEncryption);
+  const day = 24 * 60 * 60_000;
+  const now = 100 * day;
+  const vm = { id: "a", provider: "aws", size: "4x16", machine: "m7i.xlarge", zone: "use1-az1" } as const;
+  store.recordVmEvent(vm, "reclaim", null, now - 40 * day);
+  store.recordVmEvent(vm, "no_capacity", null, now - 2 * day);
+  store.recordVmEvent({ ...vm, zone: "use1-az2" }, "at_risk", null, now - day);
+  store.recordVmEvent({ ...vm, machine: null, zone: null }, "no_capacity", null, now);
+  store.recordVmEvent(vm, "sleep", 100, now);
+  store.recordVmEvent({ ...vm, provider: "vast" }, "reclaim", null, now);
+  expect(store.machineTrouble("aws", now)).toEqual([
+    { at: now - day, machine: "m7i.xlarge", zone: "use1-az2", kind: "at_risk" },
+    { at: now - 2 * day, machine: "m7i.xlarge", zone: "use1-az1", kind: "no_capacity" },
+  ]);
+});

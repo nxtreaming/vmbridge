@@ -157,3 +157,16 @@ test("the CLI beside VM Bridge finds it on any port, and asks whether it runs wh
   const stopped = { out: "", err: `Could not reach VM Bridge at http://127.0.0.1:${port}. Is it running?\n`, code: 1 };
   expect(await Promise.all([vb("ls"), vb("links", "prepare", "boxd", "thread")])).toEqual([stopped, stopped]);
 }, 60_000);
+
+test("the flag AWS needed while it was experimental is still accepted, as installed services pass it", async () => {
+  dir = mkdtempSync(join(tmpdir(), "vmbridge-cli-"));
+  const child = Bun.spawn(["bun", cli, "run", "--enable-aws-provider", "--help"], {
+    env: { PATH: process.env.PATH ?? "", HOME: dir, VMBRIDGE_HOME: join(dir, "data") },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  expect(output).toContain("--enable-ssh-provider");
+  expect(output).not.toContain("--enable-aws-provider");
+});

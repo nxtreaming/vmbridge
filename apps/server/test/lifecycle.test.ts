@@ -11,7 +11,7 @@ import { bunMachine } from "../src/bun/machine.ts";
 import { PrivatePeers } from "../src/bun/peer-routes.ts";
 import { openSocket } from "../src/bun/socket.ts";
 import { openDatabase } from "../src/bun/sqlite.ts";
-import { Fleet, FolderNotListed, NotTrusted, watchRunningMs } from "../src/fleet.ts";
+import { archiveAfterMs, failoverAfterMs, Fleet, FolderNotListed, NotTrusted, watchRunningMs } from "../src/fleet.ts";
 import { githubOwners, saveGitHubOwner } from "../src/github.ts";
 import { heldBy } from "../src/given.ts";
 import { Clones } from "../src/gateway/clones.ts";
@@ -40,7 +40,7 @@ import { codexPort } from "../src/vm/codex.ts";
 import { devRelayHeaders, devRelayPort } from "../src/vm/opencode.ts";
 import { takeCheckout } from "../src/vm/saved-checkout.ts";
 import { needMemoryPath } from "../src/vm/memory-skill.ts";
-import type { Stats } from "../src/vm/stats.ts";
+import { Stats, statsCommand } from "../src/vm/stats.ts";
 import { programFiles } from "./vm-program.ts";
 import { fakeGitHub } from "./fake-github.ts";
 import { testEncryption } from "./key.ts";
@@ -1500,9 +1500,9 @@ describe("a spent budget", () => {
 });
 
 describe("machines that stop and start without VM Bridge", () => {
-  // As on AWS, where VMs run on the user's own instances, and spot instances come and go with AWS's capacity.
-  beforeEach(() => void (providers.boxd.existingMachines = true));
-  afterEach(() => void delete providers.boxd.existingMachines);
+  // As on AWS, where spot instances come and go with AWS's capacity.
+  beforeEach(() => void (providers.boxd.spot = true));
+  afterEach(() => void delete providers.boxd.spot);
   const noRoom = () => noCapacity("AWS has no capacity for this instance right now.", "aws", "sb1");
 
   test("a wake the provider has no capacity for is tried 3 times 5 seconds apart, then after 1 minute and every 2 minutes, and says when the VM is back", async () => {
@@ -1815,9 +1815,18 @@ describe("machines that stop and start without VM Bridge", () => {
     };
     for (const socket of t3.sockets) socket.close();
     await until(() => fleet.waitingForMachine(vm.id) && store.vm(vm.id)?.state === "error");
-    // Any other failure ends the tries.
+    // Such as this computer being offline: the tries go on. A key AWS refuses ends them, as only the user can fix it.
+    let tried = false;
+    driver.wake = async () => {
+      tried = true;
+      throw failure;
+    };
     failure = new Error("The provider did not answer.");
     fleet.retryWaiting(Date.now() + 5_000);
+    await until(() => tried && store.vm(vm.id)?.state === "error");
+    expect(fleet.waitingForMachine(vm.id)).toBe(true);
+    failure = new SandboxError("AWS refused the key.", { code: "auth", provider: "aws" });
+    fleet.retryWaiting(Date.now() + 60_000);
     await until(() => !fleet.waitingForMachine(vm.id));
 
     driver.wake = async () => box;
@@ -1851,6 +1860,331 @@ describe("machines that stop and start without VM Bridge", () => {
     await until(() => Boolean(fleet.backend(vm.id)));
     expect(events).toEqual(["wake"]);
     expect(back).toEqual([vm.id]);
+  });
+});
+
+describe("a VM whose machine is deleted and disk kept as a checkpoint", () => {
+  beforeEach(() => void (providers.boxd.spot = true));
+  afterEach(() => void delete providers.boxd.spot);
+  const day = 24 * 60 * 60_000;
+
+  /** A VM that slept. `archive` says what the provider does, and restores give it a new machine, `sb2`. */
+  async function sleeping() {
+    const context = idleFleet();
+    const { fleet, store, driver, box, events } = context;
+    const machine = {
+      full: false,
+      archive: async (id: string, saved: (checkpoint: string) => void): Promise<string | null> => {
+        events.push(`archive ${id}`);
+        saved("disk1");
+        return "disk1";
+      },
+    };
+    Object.assign(driver, { archive: (id: string, saved: (checkpoint: string) => void) => machine.archive(id, saved), states: async () => new Map([["sb1", "paused"]]) });
+    driver.wake = (async ({ checkpoint }: WakeVm) => {
+      events.push(checkpoint ? `wake from ${checkpoint}` : "wake");
+      if (!checkpoint && machine.full) throw noCapacity("AWS has no capacity for this machine right now.", "aws", "sb1");
+      return checkpoint ? (Object.create(box, { id: { value: "sb2" } }) as Box) : box;
+    }) as typeof driver.wake;
+    const { id } = await fleet.create();
+    await fleet.ensure(id);
+    await fleet.sleep(id);
+    await Bun.sleep(2);
+    events.length = 0;
+    return { ...context, id, machine, vm: () => store.vm(id)! };
+  }
+
+  test("after a day asleep, not before, and it wakes from the checkpoint on a new machine", async () => {
+    const { fleet, store, driver, events, id, machine, vm } = await sleeping();
+    await fleet.archiveSleeping(Date.now() + archiveAfterMs - 60_000);
+    expect(events).toEqual([]);
+    await fleet.archiveSleeping(Date.now() + day);
+    await fleet.archiveSleeping(Date.now() + 2 * day);
+    expect(events).toEqual(["archive sb1"]);
+    expect(vm()).toMatchObject({ state: "sleeping", checkpoint: "disk1", asleepHourly: 0 });
+
+    await fleet.ensure(id);
+    expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb2", checkpoint: null });
+    // Its new disk may still be loading from the checkpoint, so that goes only once a VM sleeps, or is stored away again.
+    expect(events).toEqual(["archive sb1", "wake from disk1"]);
+    expect(store.retiredSnapshots("boxd")).toEqual(["disk1"]);
+    const { deleteCheckpoint } = driver;
+    driver.deleteCheckpoint = async () => Promise.reject(new Error("A disk made from it is too new."));
+    await Bun.sleep(2);
+    await fleet.sleep(id);
+    await Bun.sleep(5);
+    expect(store.retiredSnapshots("boxd")).toEqual(["disk1"]);
+    driver.deleteCheckpoint = deleteCheckpoint;
+    machine.archive = async (_, saved) => (saved("disk2"), "disk2");
+    await fleet.archiveSleeping(Date.now() + 3 * day);
+    await until(() => store.retiredSnapshots("boxd").length === 0);
+    expect(events.at(-1)).toBe("delete checkpoint disk1");
+    expect(vm().checkpoint).toBe("disk2");
+  });
+
+  test("a wake asked for while its disk is being saved waits, and starts from the checkpoint", async () => {
+    const { fleet, events, id, machine, vm } = await sleeping();
+    const saving = gate();
+    const { archive } = machine;
+    let started = false;
+    machine.archive = async (sandboxId, saved) => ((started = true), await saving.promise, archive(sandboxId, saved));
+    const archiving = fleet.archiveSleeping(Date.now() + day);
+    await until(() => started);
+    const waking = fleet.ensure(id);
+    await Bun.sleep(5);
+    expect(events).toEqual([]);
+    saving.release();
+    await Promise.all([archiving, waking]);
+    expect(events.slice(0, 2)).toEqual(["archive sb1", "wake from disk1"]);
+    expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb2" });
+  });
+
+  test("a disk that cannot be saved leaves the VM as it was, and one saved before the failure is not lost", async () => {
+    const { fleet, events, id, machine, vm } = await sleeping();
+    machine.archive = async () => null;
+    await fleet.archiveSleeping(Date.now() + day);
+    machine.archive = async () => Promise.reject(new Error("AWS did not answer."));
+    await fleet.archiveSleeping(Date.now() + day);
+    expect(vm()).toMatchObject({ state: "sleeping", checkpoint: null, sandboxId: "sb1" });
+
+    // VM Bridge lost AWS as the machine was being deleted.
+    machine.archive = async (_, saved) => (saved("disk1"), Promise.reject(new Error("AWS did not answer.")));
+    await fleet.archiveSleeping(Date.now() + day);
+    expect(vm().checkpoint).toBe("disk1");
+    await fleet.ensure(id);
+    expect(events).toContain("wake from disk1");
+  });
+
+  test("a machine whose delete failed is deleted by the hourly look, also once the VM runs on another one", async () => {
+    const { fleet, driver, events, id, vm } = await sleeping();
+    const left = (sandboxId: string) => ({ id: sandboxId, key: id, labels: labels!, state: "paused", createdAt: 0 }) as unknown as SandboxInfo;
+    let labels: Record<string, string> | undefined;
+    await fleet.archiveSleeping(Date.now() + day);
+    await fleet.ensure(id);
+    driver.list = (async (asked: Record<string, string>) => ((labels = asked), [left("sb1"), left("sb2")])) as typeof driver.list;
+    await fleet.reconcileSleeping();
+    expect(events.filter((event) => event.startsWith("destroy"))).toEqual(["destroy sb1"]);
+    expect(vm().sandboxId).toBe("sb2");
+  });
+
+  test("no room counts against the machine it waited for, and against none once it could start on any", async () => {
+    const { fleet, store, driver, id } = await sleeping();
+    store.updateVm(id, { machine: "m7i.xlarge", zone: "use1-az1" });
+    const { wake } = driver;
+    driver.wake = async () => Promise.reject(noCapacity("AWS has no capacity right now.", "aws", "sb1"));
+    await fleet.ensure(id).catch(() => {});
+    await fleet.sleep(id);
+    await fleet.archiveSleeping(Date.now() + day);
+    await fleet.ensure(id).catch(() => {});
+    await fleet.sleep(id);
+    const trouble = () => store.db.all("SELECT machine, zone FROM vm_events WHERE kind = 'no_capacity' ORDER BY id");
+    expect(trouble()).toEqual([{ machine: "m7i.xlarge", zone: "use1-az1" }, { machine: null, zone: null }]);
+
+    // On another machine, it no longer names the one it had.
+    driver.wake = wake;
+    await fleet.ensure(id);
+    expect(store.vm(id)).toMatchObject({ sandboxId: "sb2", machine: null, zone: null });
+  });
+
+  test("one AWS has no machine for is moved to another after 5 minutes, told about once, and its work goes on", async () => {
+    const { fleet, events, id, machine, vm } = await sleeping();
+    machine.full = true;
+    const notices: string[] = [];
+    fleet.on("notice", ({ title }) => notices.push(title));
+    const back: string[] = [];
+    fleet.on("back", (vmId) => back.push(vmId));
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    const since = Date.now();
+    fleet.retryWaiting(since + failoverAfterMs - 1_000);
+    await until(() => events.length === 2 && vm().state === "error");
+    expect(events).toEqual(["wake", "wake"]);
+
+    fleet.retryWaiting(since + failoverAfterMs + 1_000);
+    await until(() => Boolean(fleet.backend(id)));
+    expect(events.slice(2, 4)).toEqual(["archive sb1", "wake from disk1"]);
+    expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb2", checkpoint: null });
+    expect(back).toEqual([id]);
+    expect(notices).toEqual([`boxd is taking longer to start ${vm().name}`, `Moving ${vm().name} to another machine`, `${vm().name} is up`]);
+  });
+
+  test("moved while this computer is offline, it is tried on until it is up", async () => {
+    const { fleet, driver, box, events, id, machine, vm } = await sleeping();
+    machine.full = true;
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    let online = false;
+    driver.wake = (async ({ checkpoint }: WakeVm) => {
+      events.push(`wake from ${checkpoint}`);
+      if (!online) throw new Error("Could not reach AWS.");
+      return Object.create(box, { id: { value: "sb2" } }) as Box;
+    }) as typeof driver.wake;
+    fleet.retryWaiting(Date.now() + failoverAfterMs + 1_000);
+    await until(() => events.at(-1) === "wake from disk1" && vm().state === "error");
+    expect(fleet.waitingForMachine(id)).toBe(true);
+    online = true;
+    fleet.retryWaiting(Date.now() + 10 * 60_000);
+    await until(() => Boolean(fleet.backend(id)));
+    expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb2", checkpoint: null });
+  });
+
+  test("one that waits for a machine as VM Bridge stops is tried again on the next start", async () => {
+    const { fleet, newFleet, store, id, machine } = await sleeping();
+    machine.full = true;
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    fleet.close();
+    machine.full = false;
+    const restarted = newFleet();
+    restarted.onConnect = async () => {};
+    await restarted.resume();
+    await until(() => store.vm(id)?.state === "ready");
+  });
+
+  test("a VM asleep after a failed wake is stored away too", async () => {
+    const { fleet, store, id, vm } = await sleeping();
+    store.updateVm(id, { state: "error", error: "T3 did not start." });
+    await fleet.archiveSleeping(Date.now() + day);
+    expect(vm().checkpoint).toBe("disk1");
+  });
+
+  test("a checkpoint VM Bridge stopped before it recorded is deleted, and none a VM may need", async () => {
+    const { fleet, store, driver, settings, events, id } = await sleeping();
+    settings.set("providers", ["boxd"]);
+    store.saveBase("boxd", "2x8", { snapshot: "base" });
+    driver.list = async () => [];
+    const checkpoints = async () => [
+      { id: "stray", sandboxId: "sb-gone", createdAt: 0 },
+      { id: "base", sandboxId: "sb-builder", createdAt: 0 },
+      // Of a machine this VM has on record: maybe the only copy of its disk.
+      { id: "own", sandboxId: "sb1", createdAt: 0 },
+      // Maybe still being made.
+      { id: "new", sandboxId: "sb-gone", createdAt: Date.now() },
+    ];
+    Object.assign(driver, { checkpoints });
+    await fleet.reconcileSleeping();
+    expect(events).toEqual(["delete checkpoint stray"]);
+    // Also once no VM is left.
+    store.deleteVm(id);
+    events.length = 0;
+    await fleet.reconcileSleeping();
+    expect(events).toContain("delete checkpoint own");
+  });
+
+  test("one that cannot be moved keeps being tried on its own machine", async () => {
+    const { fleet, events, id, machine } = await sleeping();
+    machine.full = true;
+    let asked = 0;
+    machine.archive = async () => (asked++, null);
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    const later = Date.now() + failoverAfterMs + 1_000;
+    fleet.retryWaiting(later);
+    await until(() => asked === 1);
+    await Bun.sleep(5);
+    machine.full = false;
+    fleet.retryWaiting(later);
+    await until(() => Boolean(fleet.backend(id)));
+    expect(asked).toBe(1);
+    expect(events).toEqual(["wake", "wake"]);
+  });
+
+  test("moved while nothing has room, it is tried on, also after a restart, until it is put to sleep", async () => {
+    const { fleet, newFleet, driver, events, id, machine, vm } = await sleeping();
+    machine.full = true;
+    await expect(fleet.ensure(id)).rejects.toThrow("no capacity");
+    driver.wake = async () => {
+      events.push("full");
+      throw noCapacity("AWS has no capacity for this machine right now.", "aws", "sb1");
+    };
+    fleet.retryWaiting(Date.now() + failoverAfterMs + 1_000);
+    await until(() => events.includes("full") && vm().state === "error");
+    expect(vm().checkpoint).toBe("disk1");
+    fleet.close();
+
+    const next = newFleet();
+    next.onConnect = async () => {};
+    events.length = 0;
+    await expect(next.ensure(id)).rejects.toThrow("no capacity");
+    expect(next.waitingForMachine(id)).toBe(true);
+    await next.sleep(id);
+    expect(next.waitingForMachine(id)).toBe(false);
+    expect(vm()).toMatchObject({ state: "sleeping", checkpoint: "disk1" });
+    // Its machine is gone already, so nothing is asked to sleep or saved again.
+    expect(events).toEqual(["full"]);
+  });
+});
+
+describe("a provider where VM Bridge picks the size", () => {
+  const gb = 2 ** 30;
+  beforeEach(() => void (providers.boxd.autoSize = true));
+  afterEach(() => void delete providers.boxd.autoSize);
+
+  function sizing() {
+    const context = idleFleet();
+    const { fleet, store, settings } = context;
+    const paths: Record<string, string[]> = { small: ["package.json", "src/index.ts"], big: ["docker-compose.yml"] };
+    for (const id of ["small", "big", "unknown"]) store.insertProject({ id, url: `https://github.com/acme/${id}.git`, branch: null, title: id, createdAt: 0 });
+    fleet.paths = async (project) => paths[project.id] ?? [];
+    // Neither a size saved before nor a rule's counts.
+    settings.set("vmSizes", { boxd: "1x4" });
+    settings.set("repoRules", [{ repo: "acme/small", provider: null, size: "4x16" }]);
+    const placeThread = async (projectId: string, text?: string) => store.vm((await fleet.placeThread(projectId, { message: text, placed: () => {}, progress: () => {} })).vmId)!;
+    return { ...context, placeThread };
+  }
+
+  test("each project gets what its files or the memory it used ask for, and the VM says why", async () => {
+    for (const [project, size, reason] of [
+      ["small", "2x8", "A small project, so this has room for up to three agents."],
+      ["big", "8x32", "This looks like a big project to run, so it has room for up to three agents."],
+      ["unknown", "4x16", "Room for up to three agents on this project."],
+    ] as const) {
+      const { placeThread } = sizing();
+      expect(await placeThread(project)).toMatchObject({ size, reason });
+    }
+    const { store, placeThread } = sizing();
+    store.recordMemory("small", 14 * gb);
+    expect(await placeThread("small")).toMatchObject({ size: "8x32", reason: "This project has used up to 14.0 GB of memory." });
+  });
+
+  test("spare room on a VM with enough memory is used before a new one is made", async () => {
+    const { store, placeThread } = sizing();
+    const big = await placeThread("big");
+    expect((await placeThread("small")).id).toBe(big.id);
+    expect(store.vms()).toHaveLength(1);
+  });
+
+  test("a VM too small for the project is not shared", async () => {
+    const { store, placeThread } = sizing();
+    const small = await placeThread("small");
+    expect((await placeThread("big")).id).not.toBe(small.id);
+    expect(store.vms().map((vm) => vm.size).toSorted()).toEqual(["2x8", "8x32"]);
+  });
+
+  test("a message can ask for more memory", async () => {
+    const { placeThread } = sizing();
+    expect(await placeThread("small", "Use 32 GB. Fix the login page.")).toMatchObject({ size: "8x32" });
+  });
+
+  test("with VMs picked for the user, it is used as the default, and otherwise only when no other can make one", async () => {
+    const pick = async (defaultProvider: ProviderId, broken = false) => {
+      const context = sizing();
+      const { settings, fleet, driver, events, placeThread } = context;
+      settings.set("providers", ["boxd", "daytona"]);
+      settings.set("defaultProvider", defaultProvider);
+      settings.set("repoRules", []);
+      settings.set("pickVms", true);
+      fleet.driver = ((provider: ProviderId) => ({
+        ...driver,
+        id: provider,
+        create: async (input: CreateVm) => {
+          events.push(`create ${provider} ${input.size.id}`);
+          if (broken && provider === "daytona") throw new Error("No room.");
+          return context.box;
+        },
+      })) as unknown as Fleet["driver"];
+      const vm = await placeThread("big");
+      return [vm.provider, vm.size];
+    };
+    expect(await pick("boxd")).toEqual(["boxd", "8x32"]);
+    expect((await pick("daytona"))[0]).toBe("daytona");
+    expect(await pick("daytona", true)).toEqual(["boxd", "8x32"]);
   });
 });
 
@@ -4157,6 +4491,329 @@ describe("a VM its provider soon deletes", () => {
   });
 });
 
+describe("a spot VM that can leave its machine", () => {
+  const gb = 2 ** 30;
+  const minute = 60_000;
+  beforeEach(() => void Object.assign(providers.boxd, { spot: true, autoSize: true }));
+  afterEach(() => {
+    delete providers.boxd.spot;
+    delete providers.boxd.autoSize;
+  });
+
+  /** An awake VM of 16 GB on `sb1`, with a project. Every wake from a checkpoint gives it another machine. */
+  async function spotVm() {
+    const context = setup();
+    const { fleet, store, settings, traffic, driver, box, events } = context;
+    const state = { atRisk: new Set<string>(), archives: true, noRoomFor: "", total: 15.3 * gb };
+    const stats = { get: () => ({ memory: { used: gb, total: state.total } }), lastDisk: () => null } as unknown as Stats;
+    const hub = new Hub(store, settings, fleet, traffic, stats);
+    fleet.onConnect = async () => {};
+    settings.set("providerIdleMinutes", { boxd: 120 });
+    let machines = 1;
+    Object.assign(driver, {
+      atRisk: async ({ id }: Box) => state.atRisk.has(id),
+      archive: async (id: string, saved: (checkpoint: string) => void) => {
+        events.push(`archive ${id}`);
+        if (!state.archives) return null;
+        saved(`disk of ${id}`);
+        return `disk of ${id}`;
+      },
+      wake: async ({ size, checkpoint }: WakeVm) => {
+        events.push(`wake ${size.id}${checkpoint ? ` from ${checkpoint}` : ""}`);
+        if (state.noRoomFor === size.id) throw noCapacity("No room.", "aws", "sb1");
+        return checkpoint ? (Object.create(box, { id: { value: `sb${++machines}` } }) as Box) : box;
+      },
+    });
+    const notices: string[] = [];
+    fleet.on("notice", ({ title }) => void notices.push(title));
+    const { id } = await fleet.create({ size: "4x16" });
+    store.insertProject({ id: "p1", url: "https://github.com/acme/app.git", branch: null, title: "app", createdAt: 0 });
+    store.addProjectVm("p1", id);
+    store.setCheckout("p1", id, "/workspace/app");
+    await fleet.ensure(id);
+    events.length = 0;
+    const vm = () => store.vm(id)!;
+    return {
+      ...context, hub, id, state, notices, vm,
+      /** The idle sweep `minutes` after the VM was last used. */
+      sweep: (minutes: number) => hub.sweep(vm().lastActivityAt! + minutes * minute),
+      awake: () => until(() => Boolean(fleet.backend(id))),
+      told: (kind: string) => store.db.all("SELECT id FROM vm_events WHERE kind = ?", kind).length,
+    };
+  }
+
+  test("moves to another one two minutes after its work ends when the first may be taken back, and not again for an hour", async () => {
+    const { id, store, state, events, vm, sweep, awake, told, recorded } = await spotVm();
+    await sweep(3);
+    expect(events).toEqual([]);
+    state.atRisk.add("sb1");
+    await sweep(1);
+    await sweep(1);
+    expect(events).toEqual([]);
+    expect(told("at_risk")).toBe(1);
+    expect(recorded.filter((event) => event.operation === "boxd may take the VM's machine back soon")).toHaveLength(1);
+
+    await sweep(2);
+    await until(() => vm().sandboxId === "sb2");
+    await awake();
+    expect(events).toEqual(["sleep", "archive sb1", "wake 4x16 from disk of sb1"]);
+
+    state.atRisk.add("sb2");
+    store.updateVm(id, { lastActivityAt: Date.now() });
+    await sweep(50);
+    expect(events).toHaveLength(3);
+    expect(told("at_risk")).toBe(2);
+    await sweep(61);
+    await until(() => vm().sandboxId === "sb3");
+  });
+
+  test("is never moved off a machine at risk while something works on it", async () => {
+    const { fleet, id, state, t3, opencode, events, sweep, vm } = await spotVm();
+    state.atRisk.add("sb1");
+    t3.state.shell.threads = [{ id: "t1", status: "running" }];
+    await sweep(30);
+    t3.state.shell.threads = [{ id: "t1", status: "idle" }];
+    const release = fleet.lease(id);
+    await sweep(30);
+    release();
+    await fleet.opencode(id);
+    opencode.busy = true;
+    await sweep(30);
+    expect(events).toEqual([]);
+    opencode.busy = false;
+    await sweep(1);
+    expect(events).toEqual([]);
+    await sweep(2);
+    await until(() => vm().sandboxId === "sb2");
+  });
+
+  test("is not moved off a machine at risk while a background task of an agent runs", async () => {
+    const { state, t3, events, sweep, vm } = await spotVm();
+    state.atRisk.add("sb1");
+    t3.state.shell.threads = [{ id: "t1", status: "completed", pendingBackgroundTasks: [{ taskId: "b1", kind: "background_command" }] }];
+    await sweep(30);
+    await Bun.sleep(10);
+    expect(events).toEqual([]);
+    t3.state.shell.threads = [{ id: "t1", status: "completed" }];
+    await sweep(2);
+    await until(() => vm().sandboxId === "sb2");
+  });
+
+  test.each(["risk", "memory"])("put to sleep by the user during a move for %s, it stays asleep", async (why) => {
+    const { fleet, hub, id, driver, state, events, sweep, vm } = await spotVm();
+    const storing = gate();
+    Object.assign(driver, { archive: async (_: string, saved: (checkpoint: string) => void) => (events.push("storing"), await storing.promise, saved("disk"), "disk") });
+    if (why === "risk") {
+      state.atRisk.add("sb1");
+      await sweep(2);
+    } else fleet.emit("wantsMemory", id, true);
+    await until(() => events.includes("storing"));
+    const asked = hub.sleepNow(id);
+    await Bun.sleep(5);
+    storing.release();
+    await asked;
+    await Bun.sleep(20);
+    expect(events).toEqual(["sleep", "storing"]);
+    expect(vm()).toMatchObject({ state: "sleeping", checkpoint: "disk" });
+  });
+
+  test("about to sleep anyway, it leaves a machine at risk and stays asleep", async () => {
+    const { settings, state, events, sweep, vm } = await spotVm();
+    settings.set("providerIdleMinutes", { boxd: 10 });
+    state.atRisk.add("sb1");
+    await sweep(8);
+    await until(() => vm().checkpoint === "disk of sb1");
+    await Bun.sleep(10);
+    expect(events).toEqual(["sleep", "archive sb1"]);
+    expect(vm().state).toBe("sleeping");
+  });
+
+  test("any other sleep leaves a machine at risk too, without waiting for its disk to be stored", async () => {
+    const { fleet, hub, id, driver, state, events, vm } = await spotVm();
+    state.atRisk.add("sb1");
+    await hub.sweep();
+    const storing = gate();
+    Object.assign(driver, { archive: async (_: string, saved: (checkpoint: string) => void) => (await storing.promise, saved("disk"), "disk") });
+    await fleet.sleep(id);
+    expect(vm()).toMatchObject({ state: "sleeping", checkpoint: null });
+    storing.release();
+    await until(() => vm().checkpoint === "disk");
+    expect(events).toEqual(["sleep"]);
+  });
+
+  test("wakes on its own machine when its disk cannot be stored, and is left alone after", async () => {
+    const { state, events, sweep, awake, vm } = await spotVm();
+    state.atRisk.add("sb1");
+    state.archives = false;
+    await sweep(2);
+    await until(() => events.length === 3);
+    await awake();
+    expect(events).toEqual(["sleep", "archive sb1", "wake 4x16"]);
+    expect(vm()).toMatchObject({ state: "ready", sandboxId: "sb1" });
+    await sweep(3);
+    await Bun.sleep(10);
+    expect(events).toHaveLength(3);
+  });
+
+  test("gets no new thread while its machine is at risk and another VM has room", async () => {
+    const { fleet, hub, store, box, driver, id, state } = await spotVm();
+    const another = Object.create(box, { id: { value: "other" } }) as Box;
+    Object.assign(driver, { create: async () => another, wake: async () => another });
+    const other = await fleet.create({ size: "4x16" });
+    store.addProjectVm("p1", other.id);
+    store.setCheckout("p1", other.id, "/workspace/app");
+    await fleet.ensure(other.id);
+    const first = fleet.nextThreadVm("p1")!;
+    const second = first === id ? other.id : id;
+    state.atRisk.add(store.vm(first)!.sandboxId!);
+    await hub.sweep();
+    expect(fleet.nextThreadVm("p1")).toBe(second);
+    // Without another, it still does.
+    store.updateVm(second, { state: "gone" });
+    expect(fleet.nextThreadVm("p1")).toBe(first);
+  });
+
+  test("out of memory, it goes on with the interrupted work on the next bigger machine, and the user is told", async () => {
+    const { fleet, id, t3, events, notices, vm, awake, state } = await spotVm();
+    t3.state.shell.threads = [{ id: "t1", status: "running" }];
+    fleet.emit("wantsMemory", id, true);
+    fleet.emit("wantsMemory", id, true);
+    await until(() => vm().size === "8x32");
+    await awake();
+    expect(events).toEqual(["sleep", "archive sb1", "wake 8x32 from disk of sb1"]);
+    expect(notices).toEqual([`${vm().name} now has 32 GB of memory`]);
+
+    // That is the biggest there is.
+    events.length = 0;
+    state.total = 31 * gb;
+    fleet.emit("wantsMemory", id, true);
+    await Bun.sleep(20);
+    expect(events).toEqual([]);
+  });
+
+  test("with no room for a bigger machine it goes on at the size it has, and does not try again", async () => {
+    const { fleet, store, id, state, events, notices, vm, awake } = await spotVm();
+    state.noRoomFor = "8x32";
+    fleet.emit("wantsMemory", id, true);
+    await until(() => vm().sandboxId === "sb2");
+    await awake();
+    expect(events).toEqual(["sleep", "archive sb1", "wake 8x32 from disk of sb1", "wake 4x16 from disk of sb1"]);
+    expect(vm().size).toBe("4x16");
+    expect(notices).toEqual([]);
+    expect(fleet.canGrow(store.vm(id)!)).toBe(false);
+    fleet.emit("wantsMemory", id, true);
+    await Bun.sleep(20);
+    expect(events).toHaveLength(4);
+  });
+
+  test("when its disk could not be saved it goes on at the size it has, and may grow an hour later", async () => {
+    const { fleet, store, id, driver, events, vm, awake } = await spotVm();
+    Object.assign(driver, { archive: async () => Promise.reject(new Error("AWS did not answer.")) });
+    fleet.emit("wantsMemory", id, true);
+    await until(() => events.includes("wake 4x16"));
+    await awake();
+    expect(vm()).toMatchObject({ size: "4x16", sandboxId: "sb1" });
+    expect(fleet.canGrow(store.vm(id)!)).toBe(false);
+    setSystemTime(Date.now() + 61 * minute);
+    try {
+      expect(fleet.canGrow(store.vm(id)!)).toBe(true);
+      // One whose disk can never be saved is not asked again.
+      Object.assign(driver, { archive: async () => null });
+      fleet.emit("wantsMemory", id, true);
+      await until(() => events.filter((event) => event === "wake 4x16").length === 2);
+      setSystemTime(Date.now() + 61 * minute);
+      expect(fleet.canGrow(store.vm(id)!)).toBe(false);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("an account that may not run a bigger machine keeps its work going, and the user is told", async () => {
+    const { fleet, id, driver, events, notices, vm } = await spotVm();
+    Object.assign(driver, { limit: async () => ({ vcpus: 3, requested: null }) });
+    fleet.emit("wantsMemory", id, true);
+    await until(() => notices.length === 1);
+    expect(notices).toEqual([`${vm().name} needs more memory`]);
+    expect(events).toEqual([]);
+  });
+
+  test("a machine that has more memory than its size says, and as much as there is, is not stopped for more", async () => {
+    const { fleet, id, state, events } = await spotVm();
+    state.total = 61 * gb;
+    fleet.emit("wantsMemory", id, true);
+    await Bun.sleep(20);
+    expect(events).toEqual([]);
+  });
+
+  test("a machine with less memory than asked for is on record as what it is", async () => {
+    const { fleet, store, id, driver, vm } = await spotVm();
+    store.updateVm(id, { size: "8x32" });
+    Object.assign(driver, { machine: async () => ({ name: null, machine: "m7i.xlarge, spot", memoryGb: 16, runningHourly: 0.1, asleepHourly: 0.01, spotCapacity: null }) });
+    await fleet.sleep(id);
+    await fleet.ensure(id);
+    await until(() => vm().size === "4x16");
+  });
+
+  test("stopped for more memory, a VM that then does not come up is tried again until it does", async () => {
+    const { fleet, id, driver, vm, awake } = await spotVm();
+    const { wake } = driver;
+    driver.wake = async () => Promise.reject(new Error("Unable to connect."));
+    fleet.emit("wantsMemory", id, true);
+    await until(() => vm().state === "error");
+    expect(fleet.waitingForMachine(id)).toBe(true);
+    driver.wake = wake;
+    fleet.retryWaiting(Date.now() + 60 * minute);
+    await awake();
+  });
+
+  test("one that cannot leave its machine stops for more memory only once", async () => {
+    const { fleet, id, state, events, awake } = await spotVm();
+    state.archives = false;
+    fleet.emit("wantsMemory", id);
+    await until(() => events.length === 3);
+    await awake();
+    expect(events).toEqual(["sleep", "archive sb1", "wake 4x16"]);
+    fleet.emit("wantsMemory", id);
+    fleet.emit("wantsMemory", id, true);
+    await Bun.sleep(20);
+    expect(events).toHaveLength(3);
+  });
+
+  test("running out of memory counts once the kernel killed something for the whole machine since the last look", async () => {
+    const { fleet, store, box, id } = await spotVm();
+    const asked: (boolean | undefined)[] = [];
+    fleet.removeAllListeners("wantsMemory");
+    fleet.on("wantsMemory", (_, ranOut) => void asked.push(ranOut));
+    let printed = "";
+    const { run } = box;
+    box.run = ((command, options) => (command === statsCommand ? Promise.resolve(ok(printed)) : run(command, options))) as typeof box.run;
+    const stats = new Stats(fleet, store);
+    const look = async (boot: string, kills: number, stalls: number, more = "") => {
+      printed = `@oom\n${boot}\nallocstall_normal ${stalls}\nallocstall_movable 0\noom_kill ${kills}\n${more}`;
+      await stats.sample(id);
+      return asked.splice(0);
+    };
+    expect(await look("boot1", 2, 5)).toEqual([]);
+    expect(await look("boot1", 2, 9)).toEqual([]);
+    // A container on it reached its own limit.
+    expect(await look("boot1", 3, 9)).toEqual([]);
+    expect(await look("boot1", 4, 12)).toEqual([true]);
+    expect(await look("boot1", 4, 12)).toEqual([]);
+    // Counted from zero again since it started.
+    expect(await look("boot2", 5, 20)).toEqual([]);
+    // Asked for as well: one request.
+    expect(await look("boot2", 6, 21, "@need-memory\n1\n")).toEqual([undefined]);
+  });
+
+  test("a container that ran out of memory is not moved, as it shows its host's", async () => {
+    const { fleet, id, events } = await spotVm();
+    delete providers.boxd.spot;
+    fleet.emit("wantsMemory", id, true);
+    await Bun.sleep(20);
+    expect(events).toEqual([]);
+  });
+});
+
 describe("idle sleep", () => {
   const later = () => Date.now() + 24 * 60 * 60_000;
 
@@ -4497,6 +5154,8 @@ describe("idle sleep", () => {
     for (let i = 0; i < 3; i++) {
       await hub.sweep(due + i * 15_000);
       await until(() => opencode.starts === i + 1 && !fleet.leased(vm.id));
+      // The hub notes the failure right after the VM is let go.
+      await Bun.sleep(0);
     }
     expect(store.vm(vm.id)?.lastActivityAt).toBe(due - 1000);
     await hub.sweep(later());

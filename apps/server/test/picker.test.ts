@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderId } from "@vmbridge/contracts";
-import { fit, machineRequest, projectNeed, rank, type Offer } from "../src/picker.ts";
+import { autoNeed, fit, machineRequest, projectNeed, rank, type Offer } from "../src/picker.ts";
 import { shape } from "../src/providers/types.ts";
 import type { VmResult } from "../src/store.ts";
 
@@ -81,6 +81,8 @@ describe("how much memory a project needs", () => {
     expect(sized(projectNeed({ peakBytes: 5 * gb, settled: true }, []))).toBe("4x8");
     expect(sized(projectNeed({ peakBytes: 7 * gb, settled: false }, []))).toBe("8x16");
     expect(sized(projectNeed({ peakBytes: 40 * gb, settled: true }, []))).toBe("16x32");
+    // More where the caller allows it.
+    expect(sized(projectNeed({ peakBytes: 40 * gb, settled: true }, [], 64))).toBe("32x64");
   });
 
   test("half the size only after two weeks of low use, and never under 4 GB", () => {
@@ -127,5 +129,28 @@ describe("asking for a machine in a message", () => {
     "Add a `use 16 GB` option",
   ])("asks for nothing: %s", (message) => {
     expect(machineRequest(message, names)).toBeNull();
+  });
+});
+
+describe("the size for a repository where VM Bridge always picks it", () => {
+  const files = (count: number, ...more: string[]) => [...Array.from({ length: count }, (_, index) => `src/file${index}.ts`), ...more];
+  const need = (paths: string[], seen: Parameters<typeof autoNeed>[0] = null) => autoNeed(seen, paths).minGb;
+
+  test("goes by its files until it was seen running", () => {
+    expect(need([])).toBe(16);
+    expect(need(files(50, "package.json"))).toBe(8);
+    expect(need(files(50, "package.json", "web/package.json"))).toBe(16);
+    expect(need(files(400, "package.json"))).toBe(16);
+    for (const heavy of ["docker-compose.yml", "infra/compose.dev.yaml", "app/build.gradle.kts", "playwright.config.ts"]) expect([heavy, need(files(50, heavy))]).toEqual([heavy, 32]);
+    expect(need(files(10_000))).toBe(32);
+  });
+
+  test("grows with the memory it used, and shrinks only once it was watched for long", () => {
+    const big = files(50, "docker-compose.yml");
+    expect(need(big, { peakBytes: 2 * gb, settled: false })).toBe(32);
+    expect(need(big, { peakBytes: 2 * gb, settled: true })).toBe(8);
+    expect(need(files(50), { peakBytes: 40 * gb, settled: false })).toBeGreaterThan(32);
+    expect(need(files(50), { peakBytes: 500 * gb, settled: true })).toBe(64);
+    expect(autoNeed({ peakBytes: 40 * gb, settled: false }, []).why).toBe("This project has used up to 40.0 GB of memory.");
   });
 });

@@ -1,5 +1,6 @@
 // VM Bridge's parts, wired together the same way on every runtime. Bun's entry is index.ts, a Worker's is workers/.
 import { AgentAuth } from "./agent-auth/profiles.ts";
+import { workflowMaxBytes } from "./arm.ts";
 import { Budget } from "./budget.ts";
 import { Clients } from "./auth/clients.ts";
 import { DashboardAuth } from "./auth/dashboard.ts";
@@ -69,6 +70,7 @@ export function openBridge(runtime: BridgeRuntime) {
   const boat = new BoatSignIn(secrets);
   fleet.signIns = { boat };
   fleet.readInitFile = async (repo, hadOne) => fetchRepoFile(repo, initFileName, initMaxBytes, await fleet.githubToken(repo), hadOne);
+  fleet.readWorkflow = async (repo, path) => fetchRepoFile(repo, path, workflowMaxBytes, await fleet.githubToken(repo));
   skills.on("changed", () => {
     fleet.emit("changed");
     void fleet.shareSkills();

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sleepWhenDone } from "../src/gateway/sleep.ts";
+import { providers } from "../src/providers/index.ts";
 import { saveEnvVars } from "../src/settings.ts";
 import { fakeGitHub } from "./fake-github.ts";
 import { cleanUp, expectWork, git, isProgram, journal, movingVm, save, sendMessage, until } from "./move-rig.ts";
@@ -96,32 +97,32 @@ test("a move between CPU types leaves out built packages, says so, and works fro
   expect(moves.status(vmId)).toBeNull();
 }, 60_000);
 
-test("an instance of the user's keeps what is on it: their files refuse the move, and an earlier VM's data is put aside", async () => {
+test("a machine of the user's keeps what is on it: their files refuse the move, and an earlier VM's data is put aside", async () => {
   const { bridge, vmId, machinesOn } = await movingVm();
   const { moves, store } = bridge;
   let theirs = true;
   const used = new Set<string>();
   bridge.life.before = async (asked) => {
-    const [instance] = machinesOn("aws");
-    if (!instance || used.has(instance.id)) return;
-    used.add(instance.id);
-    save(instance.path("workspace/.vmbridge/claude/projects/earlier.jsonl"), "an earlier VM's session");
-    save(instance.path("home/.local/share/opencode/opencode.db"), "an earlier VM's OpenCode");
-    if (theirs) save(instance.path("workspace/website/index.html"), "theirs");
+    const [theirMachine] = machinesOn("ssh");
+    if (!theirMachine || used.has(theirMachine.id)) return;
+    used.add(theirMachine.id);
+    save(theirMachine.path("workspace/.vmbridge/claude/projects/earlier.jsonl"), "an earlier VM's session");
+    save(theirMachine.path("home/.local/share/opencode/opencode.db"), "an earlier VM's OpenCode");
+    if (theirs) save(theirMachine.path("workspace/website/index.html"), "theirs");
   };
-  await moves.start(vmId, { provider: "aws" });
+  await moves.start(vmId, { provider: "ssh" });
   await moves.settled();
-  expect(moves.status(vmId)?.note).toStartWith("The machine on AWS already has files in /workspace: website. Move or delete them there first.");
+  expect(moves.status(vmId)?.note).toStartWith(`The machine on ${providers.ssh.label} already has files in /workspace: website. Move or delete them there first.`);
 
   theirs = false;
-  await moves.start(vmId, { provider: "aws" });
+  await moves.start(vmId, { provider: "ssh" });
   await moves.settled();
-  expect(store.vm(vmId)).toMatchObject({ provider: "aws", state: "ready" });
-  const [instance] = machinesOn("aws");
-  expectWork(instance!);
-  const [aside] = readdirSync(instance!.path("workspace/.vmbridge")).filter((name) => name.startsWith("before-"));
-  expect(readFileSync(instance!.path(`workspace/.vmbridge/${aside}/claude/projects/earlier.jsonl`), "utf8")).toBe("an earlier VM's session");
-  expect(readFileSync(instance!.path(`home/.local/share/opencode.${aside}/opencode.db`), "utf8")).toBe("an earlier VM's OpenCode");
+  expect(store.vm(vmId)).toMatchObject({ provider: "ssh", state: "ready" });
+  const [theirMachine] = machinesOn("ssh");
+  expectWork(theirMachine!);
+  const [aside] = readdirSync(theirMachine!.path("workspace/.vmbridge")).filter((name) => name.startsWith("before-"));
+  expect(readFileSync(theirMachine!.path(`workspace/.vmbridge/${aside}/claude/projects/earlier.jsonl`), "utf8")).toBe("an earlier VM's session");
+  expect(readFileSync(theirMachine!.path(`home/.local/share/opencode.${aside}/opencode.db`), "utf8")).toBe("an earlier VM's OpenCode");
 }, 60_000);
 
 test("a VM with an agent at work is refused, and one that starts working before the copy is waited for", async () => {
@@ -335,8 +336,8 @@ test("a VM kept to one repository stays so: with its limited internet and only i
   save(machine.path("workspace/.vmbridge/pi-cli/vmbridge-version"), "1");
 
   await expect(moves.start(vmId, { provider: "daytona" })).rejects.toThrow("acme/shop has limited internet access, which Daytona cannot do.");
-  await expect(moves.start(vmId, { provider: "aws" })).rejects.toThrow("acme/shop is kept separate");
-  expect([machinesOn("daytona"), machinesOn("aws")]).toEqual([[], []]);
+  await expect(moves.start(vmId, { provider: "ssh" })).rejects.toThrow("acme/shop is kept separate");
+  expect([machinesOn("daytona"), machinesOn("ssh")]).toEqual([[], []]);
 
   // A provider that drops the limit gets no sign-ins and none of the files.
   let given = false;

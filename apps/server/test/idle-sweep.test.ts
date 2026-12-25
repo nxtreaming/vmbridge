@@ -29,6 +29,7 @@ function setup(ids: string[], read: (vmId: string) => Promise<Shell>) {
     moving: () => null,
     reserved: () => null,
     ending: async () => false,
+    atRisk: async () => false,
     stale: () => false,
     t3Update: () => null,
     openCodeBusy: async () => false,

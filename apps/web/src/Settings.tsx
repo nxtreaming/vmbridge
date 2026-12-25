@@ -25,7 +25,7 @@ import { Environment } from "./Environment.tsx";
 import { Notifications } from "./Notifications.tsx";
 import { Page, Section, type Tab } from "./Page.tsx";
 import { PeakUse } from "./PeakUse.tsx";
-import { SizeOption } from "./price.tsx";
+import { hasSizes, SizeOption } from "./price.tsx";
 import { optionNotes, RepoOptionsDialog } from "./RepoOptions.tsx";
 import { SetupScriptDialog, SetupStatus } from "./RepoSetup.tsx";
 
@@ -116,7 +116,7 @@ function VmSettings({ overview }: { overview: Overview }) {
                       </SelectContent>
                     </Select>
                   ) : (
-                    <span className="truncate text-sm text-muted-foreground">{provider.sizes[0]?.label}</span>
+                    <span className="truncate text-sm text-muted-foreground">{provider.autoSize ? "Automatic" : provider.sizes[0]?.label}</span>
                   )}
                   <Input
                     aria-label={`${provider.label} idle minutes before sleep`}
@@ -177,9 +177,6 @@ const fallback = "default";
 /** A provider's name, size and idle minutes, with the name on its own line on phones. */
 const providerRow = "grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[8rem_minmax(0,1fr)_9rem]";
 
-/** Whether there are sizes to pick from. AWS VMs are the user's own machines, and some providers have one size. */
-const hasSizes = (provider: ProviderInfo) => !provider.existingMachines && provider.sizes.length > 1;
-
 /** T3's own names for its agent feedback modes. */
 const feedbackLabels: Record<AgentFeedbackMode, string> = { off: "Off", "on-request": "When I ask", auto: "Automatic" };
 
@@ -190,8 +187,8 @@ const feedbackDescriptions: Record<AgentFeedbackMode, string> = {
 };
 
 /**
- * Provider and size pickers for one repository rule. "Default" leaves the choice to the VM settings. A provider of the
- * user's own machines (AWS), or with one size, gets no size picker. A size the provider does not have, as after the
+ * Provider and size pickers for one repository rule. "Default" leaves the choice to the VM settings. A provider
+ * without sizes to pick from (see `hasSizes`) gets no size picker. A size the provider does not have, as after the
  * default provider changed, shows as the default, which is what new VMs get.
  */
 function RuleChoices({ overview, rule, onChange }: { overview: Overview; rule: RepoRule; onChange: (change: Partial<RepoRule>) => void }) {

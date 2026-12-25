@@ -168,7 +168,11 @@ export class Settings {
    * provider keeps it as its own, and each rule's size becomes its provider's (see `legacySizes`).
    */
   private moveLegacySizes() {
-    const sizeOn = (provider: ProviderId | null, size: LegacySize) => (provider && legacySizes[provider]?.[size]) || null;
+    const sizeOn = (provider: ProviderId | null, size: LegacySize) => {
+      const moved = provider && legacySizes[provider]?.[size];
+      // AWS's one size back then, which a later migration moved on too. This runs after all of them.
+      return moved === "instance" ? "4x16" : moved || null;
+    };
     const setting = this.db.one<{ value: string }>("SELECT value FROM settings WHERE key = 'vmSize'");
     if (setting) {
       const size = JSON.parse(setting.value) as LegacySize | null;

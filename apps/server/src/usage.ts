@@ -118,7 +118,7 @@ export class Usage {
   }
 
   /** What each VM costs per hour now. */
-  hourly(): Map<string, Pick<VmCost, "hourly" | "diskOnly">> {
+  hourly(): Map<string, Omit<VmCost, "month">> {
     const awake = new Set(this.awake());
     return new Map(
       this.store.vms().map((vm) => {
@@ -129,7 +129,8 @@ export class Usage {
         if (!vm.sandboxId && !starting) return [vm.id, { hourly: 0, diskOnly: false }];
         const own = state === "awake" ? vm.runningHourly : vm.asleepHourly;
         const { amount, partial } = intervalCost({ provider: vm.provider, size: vm.size, hourly: own }, state === "awake" ? hourMs : 0, state === "asleep" ? hourMs : 0);
-        return [vm.id, { hourly: partial ? null : amount, diskOnly: state === "asleep" && (own !== null || asleepDiskOnly(vm.provider)) }];
+        const onDemand = state === "awake" && own !== null ? vm.onDemandHourly : null;
+        return [vm.id, { hourly: partial ? null : amount, ...(onDemand !== null && { onDemand }), diskOnly: state === "asleep" && (own !== null || asleepDiskOnly(vm.provider)) }];
       }),
     );
   }
@@ -138,13 +139,13 @@ export class Usage {
   sync(now = Date.now(), heartbeat = false) {
     const awake = new Set(this.awake());
     const projects = this.store.projects();
-    const wanted = new Map<string, { name: string; provider: ProviderId; size: VmSize; state: VmUsageState; repos: string[]; hourly: number | null; machine: string | null }>();
+    const wanted = new Map<string, { name: string; provider: ProviderId; size: VmSize; state: VmUsageState; repos: string[]; hourly: number | null; machine: string | null; archived: boolean }>();
     for (const vm of this.store.vms()) {
       const state = this.stateOf(vm, awake);
       if (!state) continue;
       const repos = projects.filter((project) => project.vms.some((entry) => entry.vmId === vm.id)).map((project) => project.url);
       const hourly = state === "awake" ? vm.runningHourly : vm.asleepHourly;
-      wanted.set(vm.id, { name: vm.name, provider: vm.provider, size: vm.size, state, repos, hourly, machine: vm.machine });
+      wanted.set(vm.id, { name: vm.name, provider: vm.provider, size: vm.size, state, repos, hourly, machine: vm.machine, archived: state === "asleep" && vm.checkpoint !== null && hourly === 0 });
     }
 
     this.db.transaction(() => {
@@ -155,7 +156,9 @@ export class Usage {
         const known: string[] = JSON.parse(row.repos);
         const repos = [...new Set([...known, ...(next?.repos ?? [])])];
         if (repos.length !== known.length) this.db.run("UPDATE vm_usage SET repos = ? WHERE id = ?", JSON.stringify(repos), row.id);
-        if (next?.state !== row.state) {
+        // Its disk was stored away while it slept (see Fleet.archiveSleeping), so from here on it costs less.
+        // What it cost before stays as it was, also when that is not known.
+        if (next?.state !== row.state || (next.archived && row.hourly !== 0)) {
           this.db.run("UPDATE vm_usage SET ended_at = ?, open = 0 WHERE id = ?", now, row.id);
           continue;
         }

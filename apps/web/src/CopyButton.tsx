@@ -1,10 +1,28 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Copy01Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
+
+/** A labelled button that copies `value` and says so in the label's place. */
+export function CopyTextButton({ value, label, ...props }: { value: string; label: string } & Omit<ComponentProps<typeof Button>, "value" | "onClick" | "children">) {
+  const [result, setResult] = useState<"Copied" | "Copy failed" | null>(null);
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      {...props}
+      onClick={async (event) => {
+        setResult((await copyText(value, event.currentTarget)) ? "Copied" : "Copy failed");
+        setTimeout(() => setResult(null), 1500);
+      }}
+    >
+      {result ?? label}
+    </Button>
+  );
+}
 
 export function CopyButton({ value, label = "Copy", icon = Copy01Icon }: { value: string; label?: string; icon?: typeof Copy01Icon }) {
   const [hovered, setHovered] = useState(false);

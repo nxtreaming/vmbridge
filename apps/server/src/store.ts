@@ -4,6 +4,7 @@ import type { AgentKind, LaunchKind, MoveStep, PastProviderId, ProviderId, Separ
 import { Encryption, EncryptionKeyError } from "./encryption.ts";
 import type { ScheduledTasks } from "./gateway/types.ts";
 import type { MemorySeen } from "./picker.ts";
+import type { CpuArch, MachineTrouble } from "./providers/types.ts";
 import type { Plaintext } from "./settings.ts";
 
 const dayMs = 86_400_000;
@@ -51,6 +52,10 @@ export interface VmRow {
   machine: string | null;
   runningHourly: number | null;
   asleepHourly: number | null;
+  /** The rest of `MachineInfo`: what a spot machine would cost as an ordinary one, and where and on what CPU it runs. */
+  onDemandHourly: number | null;
+  zone: string | null;
+  arch: CpuArch;
   /** For VMs on spot machines, the provider's spot capacity for the machine (see `MachineInfo.spotCapacity`). */
   spotCapacity: SpotCapacity | null;
   /** Left behind by a move to another provider (see moves.ts): the VM that has its work now. */
@@ -136,6 +141,7 @@ export const primaryVm = (project: ProjectRow): ProjectVm | undefined => project
 const vmColumns = `id, provider, sandbox_id AS sandboxId, name, named, size, state, error, t3_token AS t3Token, opencode_password AS opencodePassword,
   t3_version AS t3Version, t3_credentials AS t3Credentials, skills, checkpoint, created_at AS createdAt, last_activity_at AS lastActivityAt,
   last_connected_at AS lastConnectedAt, last_slept_at AS lastSleptAt, sleep_when_done AS sleepWhenDone, machine, running_hourly AS runningHourly, asleep_hourly AS asleepHourly,
+  on_demand_hourly AS onDemandHourly, zone, arch,
   spot_capacity AS spotCapacity, own, reason, (SELECT moved_to FROM old_vms WHERE vm_id = vms.id) AS movedTo,
   (SELECT at FROM distrusted_vms WHERE vm_id = vms.id AND trusted_at IS NULL) AS distrustedAt`;
 
@@ -144,7 +150,7 @@ const moveFields = { newVmId: "new_vm_id", step: "step", note: "note" } as const
 
 /** What belongs to the machine a VM runs on, rather than to the work on it. */
 const machineColumns =
-  "provider, sandbox_id, size, state, error, checkpoint, t3_version, t3_credentials, last_connected_at, last_slept_at, machine, running_hourly, asleep_hourly, spot_capacity, reason";
+  "provider, sandbox_id, size, state, error, checkpoint, t3_version, t3_credentials, last_connected_at, last_slept_at, machine, running_hourly, asleep_hourly, on_demand_hourly, zone, arch, spot_capacity, reason";
 /** Tables whose rows about a VM are about its machine, such as what it cost. */
 const machineHistory = ["vm_usage", "snapshot_usage", "vm_events", "vm_peaks", "errors"];
 
@@ -169,6 +175,9 @@ const vmFields = {
   machine: "machine",
   runningHourly: "running_hourly",
   asleepHourly: "asleep_hourly",
+  onDemandHourly: "on_demand_hourly",
+  zone: "zone",
+  arch: "arch",
   spotCapacity: "spot_capacity",
   size: "size",
   reason: "reason",
@@ -193,10 +202,10 @@ export interface BaseSnapshot {
 const baseFields = { snapshot: "snapshot", stamp: "stamp", createdAt: "created_at", builder: "builder" } as const;
 
 /** `start` is a new VM's first start, `wake` a start from sleep. */
-export type VmEventKind = VmStart["kind"] | `${VmStart["kind"]}_failed` | "sleep" | "sleep_failed" | "delete" | "reclaim" | "no_capacity";
+export type VmEventKind = VmStart["kind"] | `${VmStart["kind"]}_failed` | "sleep" | "sleep_failed" | "delete" | "reclaim" | "at_risk" | "no_capacity";
 
 /** The VM an event is about. */
-type VmOfEvent = Pick<VmRow, "id" | "provider" | "size"> & Partial<Pick<VmRow, "machine">>;
+type VmOfEvent = Pick<VmRow, "id" | "provider" | "size"> & Partial<Pick<VmRow, "machine" | "zone">>;
 
 /** How a start, wake or sleep went. `failed` is any of them, or a create, that did not work. */
 export interface VmResult {
@@ -925,8 +934,17 @@ export class Store extends EventEmitter<{ openCodeRevoked: [projectId: string] }
 
   recordVmEvent(vm: VmOfEvent, kind: VmEventKind, durationMs: number | null = null, at = Date.now()) {
     this.db.run(
-      "INSERT INTO vm_events (at, vm_id, provider, size, machine, kind, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      at, vm.id, vm.provider, vm.size, vm.machine ?? null, kind, durationMs,
+      "INSERT INTO vm_events (at, vm_id, provider, size, machine, zone, kind, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      at, vm.id, vm.provider, vm.size, vm.machine ?? null, vm.zone ?? null, kind, durationMs,
+    );
+  }
+
+  /** What the provider did to its spot machines in the last month, newest first, for picking the next ones (see `rankOffers` in aws-spot.ts). */
+  machineTrouble(provider: ProviderId, now = Date.now()): MachineTrouble[] {
+    return this.db.all<MachineTrouble>(
+      `SELECT at, machine, zone, kind FROM vm_events
+         WHERE provider = ? AND at >= ? AND kind IN ('reclaim', 'at_risk', 'no_capacity') AND machine IS NOT NULL AND zone IS NOT NULL ORDER BY at DESC, id DESC`,
+      provider, now - monthMs,
     );
   }
 

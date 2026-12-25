@@ -97,15 +97,54 @@ const bigBuilds: [RegExp, number][] = [
   [/(^|\/)package\.json$/, 25],
 ];
 
-/** The memory a project needs: what it was seen to use, or before that a guess from its files. */
-export function projectNeed(seen: MemorySeen | null, paths: string[]): Need {
+/** The memory a project needs, `upTo` at most: what it was seen to use, or before that a guess from its files. */
+export function projectNeed(seen: MemorySeen | null, paths: string[], upTo = mostGb): Need {
   if (seen) {
     const used = `This project has used up to ${(seen.peakBytes / gb).toFixed(1)} GB of memory.`;
-    const minGb = Math.min(mostGb, seen.peakBytes / gb / fullShare);
+    const minGb = Math.min(upTo, seen.peakBytes / gb / fullShare);
     return { minGb, halve: seen.settled && seen.peakBytes / gb < usualGb / 3, why: used };
   }
   const big = bigBuilds.some(([file, count]) => paths.filter((path) => file.test(path)).length >= count);
   return big ? { minGb: bigBuildGb, halve: false, why: "This looks like a big project to build." } : { minGb: 0, halve: false, why: null };
+}
+
+/** Files that say a project runs several services, builds for Android or tests in browsers, and how many make it heavy. */
+const heavyWork: [RegExp, number][] = [
+  ...bigBuilds,
+  [/(^|\/)(docker-)?compose[^/]*\.ya?ml$/, 1],
+  [/(^|\/)Dockerfile[^/]*$/, 3],
+  [/(^|\/)(build|settings)\.gradle(\.kts)?$/, 1],
+  [/(^|\/)(playwright|cypress)\.config\.\w+$/, 1],
+  [/\.rs$/, 50],
+  [/\.(cc|cpp|cxx)$/, 100],
+  [/(^|\/)package\.json$/, 10],
+  [/./, 10_000],
+];
+/** Fewer files than this, in one package and with nothing of `heavyWork`, is a small project. */
+const smallProjectFiles = 200;
+const heavyGb = 32;
+const roomyGb = 16;
+/** The most a project gets for having used it (see `autoNeed`). */
+const mostSeenGb = 64;
+
+/**
+ * The memory a VM needs where VM Bridge always picks the size (see `ProviderDefinition.autoSize`): room for one to three
+ * agents and the project's own tools. What the project was seen to use decides, but less than its files suggest only once
+ * it was watched for long enough. Without known files it gets the usual size.
+ */
+export function autoNeed(seen: MemorySeen | null, paths: string[]): { minGb: number; why: string } {
+  const usedGb = (seen?.peakBytes ?? 0) / gb;
+  const used = { minGb: Math.min(mostSeenGb, Math.max(usualGb, usedGb / fullShare)), why: `This project has used up to ${usedGb.toFixed(1)} GB of memory.` };
+  if (seen?.settled) return used;
+  const guess = guessNeed(paths);
+  return seen && used.minGb > guess.minGb ? used : guess;
+}
+
+function guessNeed(paths: string[]) {
+  const count = (file: RegExp) => paths.filter((path) => file.test(path)).length;
+  if (heavyWork.some(([file, least]) => count(file) >= least)) return { minGb: heavyGb, why: "This looks like a big project to run, so it has room for up to three agents." };
+  const small = paths.length > 0 && paths.length < smallProjectFiles && count(/(^|\/)package\.json$/) < 2 && !count(/(^|\/)Dockerfile[^/]*$/);
+  return small ? { minGb: usualGb, why: "A small project, so this has room for up to three agents." } : { minGb: roomyGb, why: "Room for up to three agents on this project." };
 }
 
 /** The size for a need among a provider's `sizes`, smallest first. `usual` is what its new VMs get otherwise. */

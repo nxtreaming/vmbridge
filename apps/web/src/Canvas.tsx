@@ -41,10 +41,10 @@ import { toast } from "sonner";
 import { useAction } from "@/hooks/use-action";
 import { sinceText } from "@/lib/devices";
 import { cn } from "@/lib/utils";
-import { actionLabel, canMove, canSleep, costNow, isAwake, moving, removeLabel, sleepAction, startAction, vmStatus, vmSubtitle, vmTitle, type VmAction } from "@/lib/vm-status";
+import { actionLabel, canMove, canSleep, costNow, isAwake, moving, onDemandPrice, removeLabel, sleepAction, startAction, vmStatus, vmSubtitle, vmTitle, type VmAction } from "@/lib/vm-status";
 import { ago, api, useTick } from "./api.ts";
 import { Logo, ProjectIcon, ProviderLogo } from "./brand.tsx";
-import { SizeOption } from "./price.tsx";
+import { hasSizes, SizeOption } from "./price.tsx";
 import { CopyButton } from "./CopyButton.tsx";
 import { DistrustButton, DistrustItem } from "./Distrust.tsx";
 import { VmLogsLink } from "./Logs.tsx";
@@ -748,7 +748,7 @@ export function NewVm({ overview }: { overview: Overview }) {
               </Select>
             </Field>
           )}
-          {!chosen.existingMachines && chosen.sizes.length > 1 && (
+          {hasSizes(chosen) && (
             <Field>
               <FieldLabel htmlFor="new-vm-size">Size</FieldLabel>
               <Select value={size ?? undefined} onValueChange={(value) => setSize(value as VmSize)}>
@@ -767,7 +767,7 @@ export function NewVm({ overview }: { overview: Overview }) {
           )}
           {create.error && <p className="text-xs text-destructive">{create.error}</p>}
           <div className="flex gap-2">
-            <Button size="sm" disabled={create.busy} onClick={() => make({ provider: chosen.id, size })}>
+            <Button size="sm" disabled={create.busy} onClick={() => make({ provider: chosen.id, size: chosen.autoSize ? undefined : size })}>
               {chosen.existingMachines ? "Start" : "Create"}
             </Button>
             <Button variant="ghost" size="sm" onClick={() => setPicking(false)}>
@@ -897,18 +897,20 @@ export function VmDetails({
   ) : (
     vm.sandboxId
   );
+  const onDemand = onDemandPrice(vm.cost);
   const rows: [string, ReactNode][] = [
     ["Cost now (estimate)", costNow(vm.cost)],
+    ...(onDemand ? [["On demand", onDemand] satisfies [string, ReactNode]] : []),
     ["This month (estimate)", monthCost(vm.cost)],
     ["Provider", vm.providerLabel],
-    [vm.existingMachine ? "Machine" : "Size", vm.sizeLabel],
+    [vm.existingMachine || vm.provider === "aws" ? "Machine" : "Size", vm.arm ? `${vm.sizeLabel}, ARM` : vm.sizeLabel],
     // An SSH machine's ID is its address, then the VM that has it.
-    vm.provider === "ssh" ? ["Address", vm.sandboxId?.split("#")[0] ?? "Not picked yet"] : vm.existingMachine ? ["Instance", sandbox ?? "Not picked yet"] : ["Sandbox", sandbox ?? "Not created"],
+    vm.provider === "ssh" ? ["Address", vm.sandboxId?.split("#")[0] ?? "Not picked yet"] : [vm.provider === "aws" ? "Instance" : "Sandbox", sandbox ?? "Not created"],
     ["T3", vm.t3Version ?? "Not installed"],
     ["Created", ago(vm.createdAt, now)],
     ["Last activity", ago(vm.lastActivityAt, now)],
   ];
-  if (status.kind === "needs-you") rows.splice(2, 0, ["Sleeps", `${vm.idleMinutes} min after you answer`]);
+  if (status.kind === "needs-you") rows.splice(onDemand ? 3 : 2, 0, ["Sleeps", `${vm.idleMinutes} min after you answer`]);
   if (vm.spotRisk) rows.push([`Chance ${vm.providerLabel} stops it`, riskLevels[vm.spotRisk.level]]);
   // A fresh reading on open. It arrives through the overview, and the server never wakes a VM for it.
   useEffect(() => {

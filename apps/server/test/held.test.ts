@@ -642,6 +642,7 @@ describe("agent updates", () => {
         idleMinutes: () => 5,
         reserved: () => null,
         ending: async () => false,
+        atRisk: async () => false,
         lease: () => (state.leases++, () => state.leases--),
         ensure: async () => backend,
         stale: () => false,

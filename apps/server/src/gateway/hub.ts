@@ -106,6 +106,20 @@ const unseenThreadWaitMs = 5_000;
 /** A VM with an automation sleeps like any other, and wakes this long before the automation runs. */
 const scheduleLeadMs = 2 * 60_000;
 
+/** How long nothing must have run on a VM before it leaves a machine its provider may take back, and how long until it may again. */
+const leaveAfterMs = 2 * 60_000;
+const leaveAgainMs = 60 * 60_000;
+/** A VM leaving its machine this close to its idle sleep stays asleep. */
+const nearlyIdleMs = 3 * 60_000;
+
+/** Why a VM moves to a new machine (see `moveVm`), as its history says. */
+const moveReasons = {
+  ending: "Longest run reached, moving the VM to a new machine",
+  memory: "An agent asked for more memory, moving the VM to a bigger machine",
+  ranOut: "The VM ran out of memory, moving it to a bigger machine",
+  risk: "The VM's machine may be taken back soon, moving the VM to another one while it is idle",
+};
+
 /** Saving the threads a VM changed while VM Bridge was not looking, once it connects, runs in the background. */
 const connectSaveMs = 5 * 60_000;
 
@@ -160,6 +174,10 @@ export class Hub extends EventEmitter<HubEvents> {
   private readonly scheduledStarts = new Map<string, { at: number; failures: number; running: boolean }>();
   /** VMs being moved to a new machine (see `moveVm`). */
   private readonly moving = new Set<string>();
+  /** Of those, the ones the user put to sleep meanwhile. */
+  private readonly sleepAsked = new Set<string>();
+  /** When each VM last left a machine its provider might take back, so that it does not go from one to the next. */
+  private readonly leftAt = new Map<string, number>();
   /** Readings `recordMemory` already noted. */
   private readonly countedStats = new WeakSet<VmStats>();
   private readonly setupProgress = new Map<string, Wire>();
@@ -263,7 +281,7 @@ export class Hub extends EventEmitter<HubEvents> {
       void this.replayHeld(vmId);
     });
     fleet.on("reclaiming", (vmId) => void this.saveBeforeReclaim(vmId));
-    fleet.on("wantsMemory", (vmId) => void this.addMemory(vmId));
+    fleet.on("wantsMemory", (vmId, ranOut) => void this.addMemory(vmId, ranOut));
     fleet.on("offline", (vmId) => {
       this.unanswered.delete(vmId);
       if (!store.vm(vmId)) this.forget(vmId);
@@ -285,9 +303,11 @@ export class Hub extends EventEmitter<HubEvents> {
     return this.workspaceHosts().find((vm) => !vm.own)?.id;
   }
 
-  /** Whether new work of a project, or of none, may go on a VM (see `mayHold` in placement.ts). */
+  /** Whether new work of a project, or of none, may go on a VM (see `mayHold` in placement.ts), and runs on its CPU. */
   mayHold(project: Pick<ProjectRow, "url"> | null | undefined, vmId: string) {
-    return mayHold(this.settings.get("repoRules"), project?.url, this.store.vmOwn(vmId));
+    const vm = this.store.vm(vmId);
+    const suits = vm?.arch !== "arm64" || this.fleet.suitsCpu(project?.url, vm);
+    return suits && mayHold(this.settings.get("repoRules"), project?.url, this.store.vmOwn(vmId));
   }
 
   private workspaceHosts() {
@@ -612,6 +632,7 @@ export class Hub extends EventEmitter<HubEvents> {
     else this.configs.delete(vmId);
     this.schedules.delete(vmId);
     this.scheduledStarts.delete(vmId);
+    this.leftAt.delete(vmId);
     this.feedbackModes.delete(vmId);
     this.wakeNotices.delete(vmId);
     this.looked.delete(vmId);
@@ -2060,6 +2081,7 @@ export class Hub extends EventEmitter<HubEvents> {
   /** Puts a VM to sleep because someone asked to, whatever runs on it. */
   async sleepNow(vmId: string) {
     this.fleet.checkMoving(vmId);
+    if (this.moving.has(vmId)) this.sleepAsked.add(vmId);
     await this.stopCommands(vmId, "The VM was put to sleep");
     await Promise.all([this.saveBeforeSleep(vmId), this.keepFiles(vmId)]);
     await this.fleet.sleep(vmId);
@@ -2159,6 +2181,8 @@ export class Hub extends EventEmitter<HubEvents> {
       void this.moveVm(vmId);
       return;
     }
+    // Asked for a VM in use too, as new threads then prefer others.
+    const atRisk = await this.fleet.atRisk(vmId);
     const backend = this.fleet.backend(vmId);
     const vm = this.store.vm(vmId);
     if (!backend || !vm || this.fleet.leased(vmId) || this.fleet.writingCredentials(vmId)) return;
@@ -2176,9 +2200,12 @@ export class Hub extends EventEmitter<HubEvents> {
     const idleMs = minutes * 60_000;
     // Only asked when the VM would otherwise restart or sleep, as asking runs a command on it. A busy OpenCode counts as
     // activity, so the next sweeps leave it for another idle period.
-    const idle = now - (vm.lastActivityAt ?? vm.createdAt) >= idleMs;
+    const idleFor = now - (vm.lastActivityAt ?? vm.createdAt);
+    const idle = idleFor >= idleMs;
     const done = vm.sleepWhenDone && !threadsOf(shell).some(inBackground);
-    const due = this.fleet.stale(vmId) || idle || done;
+    // Between turns, and with nothing left in the background, it leaves a machine that may be taken back in the middle of the next one.
+    const leaving = atRisk && !threadsOf(shell).some(inBackground) && idleFor >= leaveAfterMs && now - (this.leftAt.get(vmId) ?? -Infinity) >= leaveAgainMs;
+    const due = this.fleet.stale(vmId) || idle || done || leaving;
     const openCode = due && !hasLiveWork(shell) && (await this.fleet.openCodeBusy(vmId));
     if (!openCode && (await this.updateCredentials(vmId, shell))) return;
     if (hasLiveWork(shell) || openCode || this.runDue(vmId, now) || (due && this.awaitsLinked(vmId, threadsOf(shell)))) {
@@ -2190,9 +2217,15 @@ export class Hub extends EventEmitter<HubEvents> {
     this.setBusy(vmId, false);
     this.updateForModels(vmId);
     // An update holds the VM awake until it is done. The user may have taken a sleep back while the VM was asked what runs.
-    const wanted = () => idle || (done && this.store.vm(vmId)?.sleepWhenDone);
+    const asleepSoon = () => idle || (done && this.store.vm(vmId)?.sleepWhenDone);
+    const wanted = () => asleepSoon() || leaving;
     // One that is moving neither sleeps nor updates here: its move takes it out of use, and gives it the newer T3.
     if (this.fleet.leased(vmId) || this.fleet.moving(vmId) || !wanted()) return;
+    // Nobody is likely to need one again that was about to sleep, so that one stays asleep.
+    if (!asleepSoon() && idleFor < idleMs - nearlyIdleMs) {
+      void this.moveVm(vmId, "risk", { shell, usedAt: vm.lastActivityAt });
+      return;
+    }
     if (vm.own?.thread && (await this.deleteFinished(vmId, shell))) return;
     let current: Shell | undefined = shell;
     if (this.fleet.t3Update(vm)) {
@@ -2201,7 +2234,7 @@ export class Hub extends EventEmitter<HubEvents> {
       if (this.store.vm(vmId)?.lastActivityAt !== vm.lastActivityAt || !wanted()) return;
       current = undefined;
     }
-    this.traffic.record({ kind: "system", operation: idle ? `Idle ${minutes} min, sleeping VM` : "Work done, sleeping VM", vmId });
+    this.traffic.record({ kind: "system", operation: idle ? `Idle ${minutes} min, sleeping VM` : done ? "Work done, sleeping VM" : "Its machine may be taken back soon, sleeping VM", vmId });
     await this.sleepVm(vmId, current, vm.lastActivityAt);
   }
 
@@ -2357,8 +2390,9 @@ export class Hub extends EventEmitter<HubEvents> {
       this.countedStats.add(stats);
       const { memory } = stats;
       const vm = this.store.vm(vmId);
-      // Some containers show their host's memory, which says nothing about the project.
-      if (!memory || !vm || (!providers[vm.provider].existingMachines && memory.total > sizeOf(vm.provider, vm.size).memoryGb * 1.25 * 2 ** 30)) continue;
+      // Some containers show their host's memory, which says nothing about the project. A spot VM is a whole machine, which
+      // can be bigger than its size.
+      if (!memory || !vm || (!providers[vm.provider].existingMachines && !providers[vm.provider].spot && memory.total > sizeOf(vm.provider, vm.size).memoryGb * 1.25 * 2 ** 30)) continue;
       const [project, another] = this.workingProjects(vmId);
       if (project && !another) this.store.recordMemory(project, memory.used);
     }
@@ -2371,53 +2405,82 @@ export class Hub extends EventEmitter<HubEvents> {
     return here.length > 1 ? here.filter((id) => working.has(id)) : here;
   }
 
-  /** An agent asked for more memory: its project needs more than all of the VM's, so the VM wakes with more. */
-  private async addMemory(vmId: string) {
+  /**
+   * An agent asked for more memory, or the VM `ranOut` of it: its project needs more than all of the VM's, so the VM wakes
+   * with more. Running out only counts where the VM is a whole machine, as a container shows its host's.
+   */
+  private async addMemory(vmId: string, ranOut = false) {
     const vm = this.store.vm(vmId);
+    if (ranOut && !(vm && providers[vm.provider].spot && providers[vm.provider].autoSize)) return;
     const box = this.fleet.box(vmId);
     const total = this.stats.get(vmId)?.memory?.total;
-    if (!vm || !box || !total || this.moving.has(vmId) || this.fleet.reserved(vmId) || !this.fleet.canGrow(vm)) return;
+    if (!vm || !box || !total || this.moving.has(vmId) || this.fleet.reserved(vmId) || !this.fleet.canGrow(vm) || this.fleet.hasMostMemory(vm, total)) return;
     // Before the move, so that one request never moves the VM twice.
-    const removed = await box.run(`rm ${needMemoryPath}`).catch(() => null);
-    if (!removed?.ok) return;
+    const removed = await box.run(`rm ${ranOut ? "-f " : ""}${needMemoryPath}`).catch(() => null);
+    if (!removed?.ok || this.moving.has(vmId)) return;
     const projects = this.workingProjects(vmId);
     // The size a VM wakes at comes from its projects, so without one a restart would bring nothing.
     if (!projects.length) return;
     for (const projectId of projects) this.store.recordMemory(projectId, total);
-    await this.moveVm(vmId, "memory");
+    const limit = await this.fleet.tooFewToGrow(vm);
+    if (limit !== null) {
+      const { label } = providers[vm.provider];
+      const reason = `${label} lets you run only ${limit} vCPUs at once, too few for a bigger machine.`;
+      this.traffic.record({ kind: "system", operation: "The VM needs more memory", vmId, status: "error", reason });
+      this.fleet.emit("notice", { tag: `${vmId}:memory`, title: `${vm.name} needs more memory`, body: `${reason} Ask for more in Accounts.` });
+      return;
+    }
+    if (this.moving.has(vmId)) return;
+    await this.moveVm(vmId, ranOut ? "ranOut" : "memory");
   }
 
   /**
    * Puts a VM its provider soon deletes, or one that needs more memory, to sleep, busy or not, and wakes it on a new
    * machine, where T3 goes on with the interrupted turns. One near its end that could only be paused stays asleep: awake
-   * again, it would be as close to it.
+   * again, it would be as close to it. One whose machine may be taken back soon only moves while `idle`, as whoever found
+   * it so read it: that may never happen, so no work is stopped for it.
    */
-  private async moveVm(vmId: string, why: "ending" | "memory" = "ending") {
+  private async moveVm(vmId: string, why: keyof typeof moveReasons = "ending", idle?: { shell: Shell; usedAt: number | null }) {
     const vm = this.store.vm(vmId);
     if (!vm) return;
     const { label } = providers[vm.provider];
+    const bigger = why === "memory" || why === "ranOut";
     this.moving.add(vmId);
-    this.traffic.record({ kind: "system", operation: why === "memory" ? "An agent asked for more memory, moving the VM to a bigger machine" : "Longest run reached, moving the VM to a new machine", vmId });
+    this.traffic.record({ kind: "system", operation: moveReasons[why], vmId });
     try {
+      if (idle) {
+        const slept = await this.sleepVm(vmId, idle.shell, idle.usedAt, true);
+        if (slept) this.leftAt.set(vmId, Date.now());
+        // Put to sleep by the user meanwhile, it stays asleep.
+        if (this.sleepAsked.has(vmId)) return;
+        // Awake before, so it is again, also when its provider could not stop it.
+        if (slept || this.store.vm(vmId)?.state === "error") await this.fleet.ensure(vmId).catch(() => {});
+        return;
+      }
       await Promise.all([this.saveBeforeSleep(vmId), this.keepFiles(vmId)]);
       // Put to sleep from the dashboard meanwhile, it stays asleep.
-      if (!(await this.fleet.sleep(vmId))) return;
-      if (why === "memory" || this.store.vm(vmId)?.checkpoint) {
-        // A failed wake is on record, and the files are safe: the next request tries again.
-        await this.fleet.ensure(vmId).catch(() => {});
+      if (!(await this.fleet.sleep(vmId, undefined, bigger))) return;
+      const moves = Boolean(this.store.vm(vmId)?.checkpoint);
+      if (bigger && !moves) this.fleet.keepSize(vmId);
+      if (this.sleepAsked.has(vmId)) return;
+      if (bigger || moves) {
+        // A failed wake is on record, and the files are safe: the next try goes on with the work.
+        await this.fleet.resumeWork(vmId).catch(() => {});
         return;
       }
       this.traffic.record({ kind: "system", operation: "Could not move the VM to a new machine, paused it", vmId, status: "error" });
       this.fleet.emit("notice", { tag: vmId, title: `${vm.name} is paused`, body: `Its time at ${label} is nearly up, and it could not be moved to a new machine. Open it to try again.` });
     } catch (error) {
       this.traffic.record({ kind: "system", operation: `Could not move the VM: ${message(error)}`, vmId, status: "error" });
+      if (this.sleepAsked.has(vmId)) return;
       // It runs until its end, so its work goes on and can be pushed.
       await this.fleet.ensure(vmId).catch(() => {});
       // Still due to be moved: the next sweep tries again.
-      if (why === "memory" || (await this.fleet.ending(vmId))) return;
+      if (bigger || (await this.fleet.ending(vmId))) return;
       this.fleet.emit("notice", { tag: vmId, title: `${label} deletes ${vm.name} in a few minutes`, body: "Its files could not be saved. Push the work you want to keep." });
     } finally {
       this.moving.delete(vmId);
+      this.sleepAsked.delete(vmId);
     }
   }
 
@@ -2436,13 +2499,13 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Keeps what an idle VM has for while it is away. Answers what its T3 lists now, or null when work started meanwhile.
-   * `usedAt` is when it was last used as whoever found it idle read it.
+   * `usedAt` is when it was last used as whoever found it idle read it. With `leave`, background tasks count as work too.
    */
-  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined) {
+  private async settle(vmId: string, live: Backend, shell: Shell, usedAt: number | null | undefined, leave = false) {
     await this.keepForAway(vmId, live, shell);
     // Caching took a while: work may have started on the VM meanwhile.
     const latest = await live.json<Shell>("/api/orchestration/shell");
-    if (hasLiveWork(latest) || (await this.fleet.openCodeBusy(vmId))) return null;
+    if (hasLiveWork(latest) || (leave && threadsOf(latest).some(inBackground)) || (await this.fleet.openCodeBusy(vmId))) return null;
     // A prompt or a key that came after an agent was asked is work it did not know of.
     if (this.store.vm(vmId)?.lastActivityAt !== usedAt) return null;
     const own = this.owned(vmId, latest);
@@ -2455,14 +2518,15 @@ export class Hub extends EventEmitter<HubEvents> {
 
   /**
    * Puts an idle VM to sleep, saving its changed threads first so they stay readable. `usedAt` is when it was last used
-   * as whoever found it idle read it.
+   * as whoever found it idle read it. With `leave`, it also leaves its machine (see `Fleet.sleep`). Answers whether it sleeps.
    */
-  private async sleepVm(vmId: string, known?: Shell, usedAt = this.store.vm(vmId)?.lastActivityAt) {
+  private async sleepVm(vmId: string, known?: Shell, usedAt = this.store.vm(vmId)?.lastActivityAt, leave = false) {
     const shell = known ?? (await this.fleet.backend(vmId)?.json<Shell>("/api/orchestration/shell").catch(() => null));
-    if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return;
-    await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt)) !== null).catch(() => {});
+    if (!shell || hasLiveWork(shell) || this.fleet.leased(vmId)) return false;
+    const slept = await this.fleet.sleep(vmId, async (live) => (await this.settle(vmId, live, shell, usedAt, leave)) !== null, leave).catch(() => false);
     this.bump();
     this.emit("shell");
+    return slept;
   }
 
   /**

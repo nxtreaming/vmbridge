@@ -4,8 +4,9 @@ import { sleep } from "../runtime.ts";
 
 /**
  * The few AWS APIs VM Bridge calls, signed with the user's access key (SigV4, through aws4fetch): EC2's query API
- * for instances, tags and spot prices, EC2 Instance Connect to hand an instance VM Bridge's SSH key, and the Price
- * List API for on-demand and disk prices. EC2 answers in XML, read by `parseXml`.
+ * for instances, images, disks and spot prices, EC2 Instance Connect to hand an instance VM Bridge's SSH key, the Price
+ * List API for on-demand and disk prices, and Service Quotas for the account's limit on spot machines. EC2 answers in
+ * XML, read by `parseXml`.
  */
 
 export interface AwsKeys {
@@ -87,19 +88,31 @@ const authCodes = new Set([
   "AccessDeniedException",
   "OptInRequired",
 ]);
+/** No room at AWS, or a limit of the account. EC2 answers some of these with a 500, and asking again at once does not help. */
+const quotaCodes = new Set(["InsufficientInstanceCapacity", "UnfulfillableCapacity", "InstanceLimitExceeded", "MaxSpotInstanceCountExceeded", "VcpuLimitExceeded", "VolumeLimitExceeded"]);
 const throttleCodes = new Set(["RequestLimitExceeded", "Throttling", "ThrottlingException", "TooManyRequestsException"]);
 
 function errorCode(awsCode: string, status: number): ErrorCode {
-  if (authCodes.has(awsCode) || status === 401 || status === 403) return "auth";
+  if (authCodes.has(awsCode) || awsCode.startsWith("AuthFailure.") || status === 401 || status === 403) return "auth";
   if (awsCode.endsWith(".NotFound") || awsCode.endsWith(".Malformed")) return "not_found";
   if (awsCode === "IncorrectInstanceState" || awsCode === "IncorrectState") return "invalid_argument";
-  if (awsCode === "InsufficientInstanceCapacity" || awsCode === "InstanceLimitExceeded") return "quota";
+  if (quotaCodes.has(awsCode)) return "quota";
   if (status >= 500 || throttleCodes.has(awsCode)) return "unavailable";
   return "provider";
 }
 
 /** EC2's messages for a missing permission end in a long encoded blob that helps nobody reading the dashboard. */
 const tidy = (message: string) => message.replace(/\s*Encoded authorization failure message:[\s\S]*$/, "").trim();
+
+/** For a refused EC2 `action`: which permission the access key lacks. AWS names it in some of its messages. */
+function denied(code: string, action: string, message: string) {
+  if (code === "AuthFailure.ServiceLinkedRoleCreationNotPermitted") {
+    return "The account has never used spot machines, and the access key may not set that up: add iam:CreateServiceLinkedRole to its IAM policy";
+  }
+  if (code !== "UnauthorizedOperation") return message;
+  const named = /not authorized to perform: ([\w-]+:\w+)/.exec(message)?.[1];
+  return `The access key lacks the ${named ?? `ec2:${action}`} permission. Add it to its IAM policy`;
+}
 
 /** A signed AWS client for one region. Every call throws an `AwsError` on an AWS error. */
 export function awsApi(keys: AwsKeys) {
@@ -142,14 +155,15 @@ export function awsApi(keys: AwsKeys) {
       keys.region,
       (status, answer) => {
         const error = child(child(parseXml(answer), "Errors"), "Error");
-        return { code: field(error, "Code") ?? `HTTP ${status}`, message: field(error, "Message") ?? "" };
+        const code = field(error, "Code") ?? `HTTP ${status}`;
+        return { code, message: denied(code, action, field(error, "Message") ?? "") };
       },
       sandboxId,
     );
     return parseXml(text);
   }
 
-  /** An AWS JSON 1.1 API call, as Instance Connect and the Price List API take them. */
+  /** An AWS JSON 1.1 API call, as every API here but EC2 takes them. */
   async function json<T>(service: string, host: string, region: string, target: string, input: unknown, sandboxId?: string): Promise<T> {
     const text = await call(
       `https://${host}/`,
@@ -188,6 +202,9 @@ export function awsApi(keys: AwsKeys) {
         MaxResults: 20,
         Filters: Object.entries(filters).map(([Field, Value]) => ({ Type: "TERM_MATCH", Field, Value })),
       }),
+    /** A Service Quotas action, such as `GetServiceQuota`. */
+    quotas: <T>(action: string, input: Record<string, unknown>) =>
+      json<T>("servicequotas", `servicequotas.${keys.region}.amazonaws.com`, keys.region, `ServiceQuotasV20190624.${action}`, input),
   };
 }
 

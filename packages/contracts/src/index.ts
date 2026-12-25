@@ -55,16 +55,27 @@ export interface ProviderField {
   noneLabel?: string;
 }
 
+/** A command that makes the credentials a provider needs, with no more rights than VM Bridge uses, and the page to run it on (AWS CloudShell). */
+export interface KeySetup {
+  url: string;
+  command: string;
+}
+
+/** How many vCPUs of spot machines an account may run at once (AWS). */
+export interface ProviderLimit {
+  vcpus: number;
+  /** A raise asked for and not answered yet, in vCPUs. */
+  requested: number | null;
+}
+
+/** What the dashboard's button asks a provider to raise that limit to: sixteen of AWS's usual VMs. */
+export const raisedLimitVcpus = 64;
+
 /** What releasing a VM on a machine the user already has does to it. The dashboard and `vb rm` ask with these words. */
-export function releaseWarning(provider: ProviderId, several = false) {
-  if (provider === "ssh") {
-    return several
-      ? "VM Bridge removes /workspace/.vmbridge from the machines: T3, OpenCode, sign-ins and these VMs' threads, with any work in their worktrees that is not pushed. The machines stay on and keep everything else, such as the repositories in /workspace."
-      : "VM Bridge removes /workspace/.vmbridge from the machine: T3, OpenCode, sign-ins and this VM's threads, with any work in their worktrees that is not pushed. The machine stays on and keeps everything else, such as the repositories in /workspace.";
-  }
+export function releaseWarning(several = false) {
   return several
-    ? "VM Bridge stops the instances and frees them for other VMs. Their disks are kept, but their T3 threads are cleared when a VM uses them again."
-    : "VM Bridge stops the instance and frees it for another VM. Its disk is kept, but its T3 threads are cleared when a VM uses it again.";
+    ? "VM Bridge removes /workspace/.vmbridge from the machines: T3, OpenCode, sign-ins and these VMs' threads, with any work in their worktrees that is not pushed. The machines stay on and keep everything else, such as the repositories in /workspace."
+    : "VM Bridge removes /workspace/.vmbridge from the machine: T3, OpenCode, sign-ins and this VM's threads, with any work in their worktrees that is not pushed. The machine stays on and keeps everything else, such as the repositories in /workspace.";
 }
 
 /** How a provider keeps a VM between bursts of work. */
@@ -105,8 +116,10 @@ export interface ProviderInfo {
   /** New VMs go here unless a repository rule picks another provider. */
   isDefault: boolean;
   setup: ProviderSetup;
-  /** Its VMs run on machines the user already has (AWS, SSH), so new VMs take no size. */
+  /** Its VMs run on machines the user already has (SSH), so new VMs take no size. */
   existingMachines: boolean;
+  /** VM Bridge picks each VM's size from what its repository needs, so none is offered (AWS). */
+  autoSize: boolean;
   /** The latest background failure on this provider not since put right, such as a VM or snapshot it could not delete. */
   problem: string | null;
   /** Present for providers VM Bridge can connect to by signing in (Boat), instead of pasting a key. */
@@ -126,6 +139,8 @@ export interface ProviderListing extends ProviderInfo {
   } | null;
   /** VMs it failed to create, wake or put to sleep in the last 7 days. */
   failures: number;
+  /** Null: its credentials are made by hand. */
+  keySetup: KeySetup | null;
 }
 
 /**
@@ -240,37 +255,6 @@ export interface SelectOption {
   value: string;
   label: string;
   detail?: string;
-  /** Set on AWS's instance picker, which shows each choice as a card. */
-  instance?: AwsInstanceChoice;
-}
-
-/** An EC2 instance VM Bridge may be given, as the AWS instance picker shows it. Null: unknown. */
-export interface AwsInstanceChoice {
-  name: string | null;
-  type: string;
-  vcpus: number | null;
-  memoryGib: number | null;
-  /** Such as "x86_64" or "arm64". */
-  arch: string | null;
-  /** EC2's state: pending, running, stopping or stopped. */
-  state: string;
-  zone: string;
-  publicIp: string | null;
-  privateIp: string | null;
-  ipv6: string | null;
-  /** All its attached disks together. */
-  diskGib: number | null;
-  /** The on-demand price per hour. Null for spot instances, whose price moves. */
-  hourly: number | null;
-  spot: boolean;
-  /** A VM Bridge VM holds it. */
-  inUse: boolean;
-  /** When it last started, while it runs. */
-  runningSince: number | null;
-  /** Why VM Bridge would not work well with it, such as a spot instance AWS cannot stop. */
-  warning: string | null;
-  /** For spot instances: how AWS rates its spot capacity for the instance's type. Null when it could not be read. */
-  capacity: SpotCapacity | null;
 }
 
 /**
@@ -526,13 +510,15 @@ export interface VmInfo {
   providerPage: string | null;
   size: VmSize;
   /**
-   * The size, after the provider behind ComputeSDK where there is one, or the machine for the user's own, such as
-   * "t3.large, spot".
+   * The size, after the provider behind ComputeSDK where there is one, or the machine itself on AWS and SSH, such
+   * as "m6a.xlarge, spot".
    */
   sizeLabel: string;
+  /** Its machine has an ARM processor, which VM Bridge picks on AWS alone. Elsewhere it does not say. */
+  arm: boolean;
   /** Why VM Bridge picked its provider and size. Null when it did not. */
   reason: string | null;
-  /** It runs on a machine the user already has (AWS): it starts rather than being created, and is freed, not deleted. */
+  /** It runs on a machine the user already has (SSH): it starts rather than being created, and is freed, not deleted. */
   existingMachine: boolean;
   state: VmState;
   error: string | null;
@@ -597,6 +583,8 @@ export interface HeldCredential {
 export interface VmCost {
   /** Per hour in its current state, without storage billed per GiB. Null: the price is not known. */
   hourly: number | null;
+  /** For an awake VM on a spot machine: per hour if it were an ordinary one. Missing: not one, or not known. */
+  onDemand?: number;
   /** It is billed for its disk alone. */
   diskOnly: boolean;
   /** Since the start of this month, in VM Bridge's time zone. */

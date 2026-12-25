@@ -1,4 +1,4 @@
-export type ProviderId = "boxd" | "instabox" | "daytona" | "boat" | "railway" | "e2b" | "freestyle" | "superserve" | "vast" | "agent37" | "microsandbox" | "cubicle" | "bead" | "computesdk";
+export type ProviderId = "boxd" | "instabox" | "daytona" | "boat" | "railway" | "e2b" | "freestyle" | "superserve" | "vast" | "agent37" | "microsandbox" | "cubicle" | "bead" | "computesdk" | "aws";
 
 export interface Provider {
   id: ProviderId;
@@ -238,6 +238,20 @@ export const providers: Provider[] = [
     safetyNet: "Deleted after the longest run you set, 12 hours by default",
     measured: { ready: "19 to 22 s", wakeSeconds: [22, 26] },
   },
+  {
+    id: "aws",
+    name: "AWS",
+    logo: "/providers/aws.svg",
+    tile: "#232f3e",
+    inset: "14%",
+    color: "#1aa3c9",
+    sleep: "Stop, disk kept",
+    wake: "Start (a reboot)",
+    sizes: ["2 vCPU, 8 GB", "4 vCPU, 16 GB", "8 vCPU, 32 GB", "16 vCPU, 64 GB"],
+    defaultSize: "4 vCPU, 16 GB",
+    reach: "SSH tunnel",
+    safetyNet: "Stops after 60 min without a connection",
+  },
 ];
 
 export const github = "https://github.com/vkpdeveloper/vmbridge";
@@ -391,7 +405,7 @@ export const faq = [
   {
     question: "Which cloud providers does VM Bridge support?",
     answer:
-      "VM Bridge supports Instabox (recommended), Agent37 (cheapest), boxd, Daytona, Boat, Railway, E2B, Freestyle, Superserve, Vast.ai, microsandbox, Cubicle, bead and ComputeSDK. You can add several at once, pick a default for new VMs, and send a repository to a given provider.",
+      "VM Bridge supports Instabox (recommended), Agent37 (cheapest), boxd, Daytona, Boat, Railway, E2B, Freestyle, Superserve, Vast.ai, microsandbox, Cubicle, bead, ComputeSDK and AWS spot instances. You can add several at once, pick a default for new VMs, and send a repository to a given provider.",
   },
   {
     question: "Which coding agents can I use?",

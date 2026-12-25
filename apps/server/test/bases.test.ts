@@ -1,16 +1,16 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { SandboxError } from "@opencoredev/sandbox-sdk";
 import type { AgentAuth } from "../src/agent-auth/profiles.ts";
 import { openSocket } from "../src/bun/socket.ts";
 import { openDatabase } from "../src/bun/sqlite.ts";
 import { Fleet, SettingUp } from "../src/fleet.ts";
-import type { Box, Driver } from "../src/providers/index.ts";
-import type { CreateVm } from "../src/providers/types.ts";
+import { providers, type Box, type Driver } from "../src/providers/index.ts";
+import { noCapacity, type CreateVm } from "../src/providers/types.ts";
 import { Secrets, Settings } from "../src/settings.ts";
 import { Skills } from "../src/skills.ts";
 import { Store } from "../src/store.ts";
 import type { Traffic } from "../src/traffic.ts";
-import { baseMaxAgeMs, baseSetupLimitMs, baseStamp, chooseBase } from "../src/vm/bases.ts";
+import { armBase, baseMaxAgeMs, baseSetupLimitMs, baseStamp, chooseBase } from "../src/vm/bases.ts";
 import { setupStamp } from "../src/vm/runtime.ts";
 import { testEncryption } from "./key.ts";
 
@@ -766,5 +766,149 @@ describe("a repository's own snapshot", () => {
     await prepare();
     expect(events).toEqual([]);
     expect(fleet.repoSetups()[0]?.snapshot).toEqual({ state: "unsupported" });
+  });
+});
+
+describe("where one base snapshot serves every size", () => {
+  beforeEach(() => void Object.assign(providers.boxd, { sharedBase: true, spot: true }));
+  afterEach(() => {
+    delete providers.boxd.sharedBase;
+    delete providers.boxd.spot;
+  });
+
+  test("it is built once, at the default size, and VMs of any size start from it", async () => {
+    const { fleet, store, events } = setup();
+    await fleet.create({ size: "8x32" });
+    await fleet.bases.settled();
+    expect(store.base("boxd", "8x32")).toBeNull();
+    expect(store.base("boxd", providers.boxd.defaultSize)?.snapshot).toBe("snap1");
+    expect(fleet.bases.status("boxd", "8x32").state).toBe("ready");
+    events.length = 0;
+    await fleet.create({ size: "4x16" });
+    await fleet.create({ size: "8x32" });
+    await fleet.bases.settled();
+    expect(events).toEqual([expect.stringMatching(/ from snap1$/), expect.stringMatching(/ from snap1$/)]);
+  });
+
+  test("no spot machine for a new VM is final: no plain create is tried, the snapshot stays, and the reason is plain", async () => {
+    const { fleet, store, driver, events } = setup();
+    store.saveBase("boxd", providers.boxd.defaultSize, { snapshot: "snap0", stamp, createdAt: Date.now() });
+    let tries = 0;
+    driver.create = async () => {
+      tries++;
+      throw noCapacity("AWS has no spot machine free right now.", "aws", "");
+    };
+    await expect(fleet.create({ discardOnError: true })).rejects.toThrow("AWS has no spot machine free right now.");
+    expect(tries).toBe(1);
+    expect(events).toEqual([]);
+    expect(store.vms()).toEqual([]);
+    expect(store.base("boxd", providers.boxd.defaultSize)?.snapshot).toBe("snap0");
+  });
+});
+
+describe("a repository that runs on ARM machines, where those are cheaper", () => {
+  const onArm = "jobs:\n  test:\n    runs-on: ubuntu-24.04-arm\n";
+  const url = (name: string) => `https://github.com/acme/${name}.git`;
+
+  /** Projects `app`, which runs on ARM, and `web`, not shown to. Creates name the CPU asked for. */
+  function arming() {
+    const context = setup();
+    const { fleet, store, driver, events } = context;
+    const state = { noArm: false, reads: 0 };
+    for (const id of ["app", "web"]) store.insertProject({ id, url: url(id), branch: null, title: id, createdAt: 0 });
+    fleet.paths = async () => [".github/workflows/ci.yml"];
+    fleet.readWorkflow = async (repo) => (state.reads++, repo === "acme/app" ? onArm : "jobs:\n  test:\n    runs-on: ubuntu-latest\n");
+    const { create } = driver;
+    Object.assign(driver, {
+      cheaperArch: async () => "arm64",
+      create: async (input: CreateVm, from?: string) => {
+        if (input.arch === "arm64" && from && state.noArm) throw noCapacity("No room.", "aws", input.key);
+        const box = await create(input, from);
+        if (input.arch) events.push(`${box.id} is ${input.arch}`);
+        return box;
+      },
+    });
+    const cpu = async (name: string, more: Parameters<Fleet["create"]>[0] = {}) => store.vm((await fleet.create({ url: url(name), ...more })).id)!.arch;
+    return { ...context, state, cpu };
+  }
+
+  test("a region changed while its CPU is looked up is the one it starts in", async () => {
+    const { fleet, driver, cpu } = arming();
+    const elsewhere = { ...driver, create: async () => Promise.reject(new Error("Asked in the new region.")) } as unknown as Driver;
+    fleet.readWorkflow = async () => ((fleet.driver = () => elsewhere), onArm);
+    await expect(cpu("app")).rejects.toThrow("Asked in the new region.");
+  });
+
+  test("starts on x86 while the ARM snapshot builds, then on ARM from it", async () => {
+    const { fleet, store, events, state, cpu } = arming();
+    expect(await cpu("app")).toBe("x86_64");
+    await fleet.bases.settled();
+    const arm = store.base("boxd", "2x8", armBase)?.snapshot;
+    expect(arm).toBeTruthy();
+    expect(store.base("boxd", "2x8")?.snapshot).not.toBe(arm);
+    events.length = 0;
+    expect(await cpu("app")).toBe("arm64");
+    expect(events).toEqual([expect.stringContaining(`from ${arm}`), expect.stringMatching(/^sb\d+ is arm64$/)]);
+    // Asked once a day.
+    expect(state.reads).toBe(1);
+    // Repository snapshots nobody needs go, and it is not one of them.
+    fleet.prepareRepos();
+    await fleet.bases.settled();
+    expect(store.base("boxd", "2x8", armBase)?.snapshot).toBe(arm);
+  });
+
+  test("starts on ARM without a snapshot when the provider refuses x86, as over a max price, and builds the snapshot", async () => {
+    const { fleet, store, driver, cpu } = arming();
+    const { create } = driver;
+    driver.create = async (input, from) => {
+      const { key, arch } = input as CreateVm;
+      if (arch !== "arm64" && store.vm(key)) throw new SandboxError("Over your max price.", { code: "quota", provider: "aws" });
+      return create(input, from);
+    };
+    expect(await cpu("app")).toBe("arm64");
+    await fleet.bases.settled();
+    await expect(cpu("web")).rejects.toThrow("Over your max price.");
+    expect(store.base("boxd", "2x8", armBase)?.snapshot).toBeTruthy();
+  });
+
+  test("starts on x86 when there is no ARM machine", async () => {
+    const { fleet, store, state, cpu } = arming();
+    await cpu("app");
+    await fleet.bases.settled();
+    state.noArm = true;
+    expect(await cpu("app")).toBe("x86_64");
+    expect(store.base("boxd", "2x8", armBase)?.snapshot).toBeTruthy();
+  });
+
+  test("is the only kind that does: not one never shown to, with a setup script, or whose workflows cannot be read", async () => {
+    const { fleet, store, settings, cpu } = arming();
+    for (const [repo, snapshot] of [["", "plain"], [armBase, "arm"]]) store.saveBase("boxd", "2x8", { snapshot, stamp, createdAt: Date.now() }, repo);
+    expect(await cpu("web")).toBe("x86_64");
+    expect(store.vm((await fleet.create()).id)?.arch).toBe("x86_64");
+    const read = fleet.readWorkflow;
+    fleet.readWorkflow = async () => Promise.reject(new Error("GitHub is down."));
+    expect(await cpu("app")).toBe("x86_64");
+    // Asked again, as that said nothing.
+    fleet.readWorkflow = read;
+    expect(await cpu("app")).toBe("arm64");
+    settings.set("repoRules", [{ repo: "acme/app", provider: null, size: null, setupScript: "apt-get install -y ffmpeg" }]);
+    expect(await cpu("app")).toBe("x86_64");
+  });
+
+  test("keeps the others off its ARM VM", async () => {
+    const { fleet, store, cpu } = arming();
+    for (const [repo, snapshot] of [["", "plain"], [armBase, "arm"]]) store.saveBase("boxd", "2x8", { snapshot, stamp, createdAt: Date.now() }, repo);
+    await cpu("app");
+    const [vm] = store.vms();
+    expect(vm?.arch).toBe("arm64");
+    expect(fleet.suitsCpu(url("app"), vm!)).toBe(true);
+    expect(fleet.suitsCpu(url("web"), vm!)).toBe(false);
+    expect(fleet.suitsCpu(undefined, vm!)).toBe(true);
+    await expect(fleet.prepareLinkedProject(vm!.id, "web")).rejects.toThrow("may not go on that VM");
+    expect(await fleet.place("web").catch(() => null)).not.toBe(vm!.id);
+    expect(store.project("web")?.vms.map((entry) => entry.vmId)).not.toContain(vm!.id);
+    // One that is there already stays welcome, also before its workflows were read again.
+    store.addProjectVm("web", vm!.id);
+    expect(fleet.suitsCpu(url("web"), vm!)).toBe(true);
   });
 });
