@@ -39,7 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { useAction } from "@/hooks/use-action";
-import { arrange, arrangeStacked, dropSpot, withMoves, type Card, type Lane, type Point } from "@/lib/canvas-layout";
+import { arrange, arrangeStacked, dropSpot, movesAfterDrop, withMoves, type Card, type Lane, type Point } from "@/lib/canvas-layout";
 import { sinceText } from "@/lib/devices";
 import { cn } from "@/lib/utils";
 import { actionLabel, canMove, canSleep, costNow, isAwake, moving, removeLabel, sleepAction, startAction, vmStatus, vmSubtitle, vmTitle, type VmAction } from "@/lib/vm-status";
@@ -608,12 +608,10 @@ export function Canvas({
     saveMoves(next);
   };
   const drop = (id: string, wanted: Point) => {
-    const spot = dropSpot(id, wanted, [...places.values()]);
-    // Glides back to where it was.
-    if (!spot) return;
-    // Without those of deleted VMs. The latest move goes last (see withMoves).
-    const others = Object.entries(moved).filter(([other]) => other !== id && places.has(other));
-    move({ ...Object.fromEntries(others), [id]: spot });
+    const all = [...places.values()];
+    const spot = dropSpot(id, wanted, all);
+    // Without a spot it glides back to where it was.
+    if (spot) move(movesAfterDrop(moved, id, spot, all));
   };
 
   const activate = (id: string) => {

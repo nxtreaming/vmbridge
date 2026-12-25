@@ -118,6 +118,12 @@ export function dropSpot(id: string, wanted: Point, places: Place[]): Point | nu
   return Math.hypot(spot.x - wanted.x, spot.y - wanted.y) <= card.width ? spot : null;
 }
 
+/** The moves to keep once a card is dropped. The others stay where they show, which may be beside where they were left. */
+export function movesAfterDrop(moved: Record<string, Point>, id: string, spot: Point, places: Place[]): Record<string, Point> {
+  const others = places.filter((place) => place.id in moved && place.id !== id).map(({ id, x, y }) => [id, { x, y }] as const);
+  return { ...Object.fromEntries(others), [id]: spot };
+}
+
 /**
  * Puts the cards the user moved where they left them. The others keep their places, and the one a card moved away from
  * stays empty, so moving a card never shifts the rest. Where another card has come to be since, the moved one makes way.

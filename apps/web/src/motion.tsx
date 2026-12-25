@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /** How many times `value` has changed since this mounted. As a key, it replays an animation on each change but the first show. */
@@ -49,12 +49,15 @@ export function useList<T>(items: readonly T[], id: (item: T) => string, ms = 24
     const timer = setTimeout(() => setState((current) => ({ ...current, gone: [] })), ms);
     return () => clearTimeout(timer);
   }, [gone, ms]);
-  const rows = items.map((item): ListRow<T> => ({ id: id(item), item, fresh: !first.has(id(item)), leaving: false }));
-  for (const { item, after } of gone) {
-    const index = after === null ? 0 : rows.findIndex((row) => row.id === after) + 1;
-    rows.splice(after !== null && index === 0 ? rows.length : index, 0, { id: id(item), item, fresh: false, leaving: true });
-  }
-  return rows;
+  // The same rows until the list changes. `id` is left out: it is a new function each time, but reads the same id.
+  return useMemo(() => {
+    const rows = items.map((item): ListRow<T> => ({ id: id(item), item, fresh: !first.has(id(item)), leaving: false }));
+    for (const { item, after } of gone) {
+      const index = after === null ? 0 : rows.findIndex((row) => row.id === after) + 1;
+      rows.splice(after !== null && index === 0 ? rows.length : index, 0, { id: id(item), item, fresh: false, leaving: true });
+    }
+    return rows;
+  }, [items, gone, first]);
 }
 
 /** A row of a list from `useList`, which opens as it joins and closes as it leaves. */

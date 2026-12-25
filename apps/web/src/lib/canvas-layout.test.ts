@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { arrange, arrangeStacked, columnsFor, dropSpot, withMoves, type Card, type Place } from "./canvas-layout.ts";
+import { arrange, arrangeStacked, columnsFor, dropSpot, movesAfterDrop, withMoves, type Card, type Place } from "./canvas-layout.ts";
 
 const bridge: Card = { id: "bridge", width: 288, height: 66 };
 const devices = (count: number): Card[] => Array.from({ length: count }, (_, i) => ({ id: `device-${i}`, width: 256, height: 68 }));
@@ -70,4 +70,15 @@ test("moved cards the grid has since reached, or that meet each other, go to the
   const below = { x: 0, y: 900 };
   const nudged = withMoves(places, { "vm-3": below, "vm-4": { x: 290, y: 900 } }).find((p) => p.id === "vm-4");
   expect(nudged).toMatchObject({ x: 316, y: 900 });
+});
+
+test("a drop leaves a card that made way for one that grew where it is", () => {
+  const grid = arrange(devices(2), bridge, vms(6)).map((place) => (place.id === "vm-1" ? { ...place, height: 230 } : { ...place, height: 190 }));
+  const moved = { "vm-1": { x: 0, y: 2000 }, "vm-2": { x: 0, y: 2210 } };
+  const before = withMoves(grid, moved);
+  const at = (places: typeof before, id: string) => places.find((place) => place.id === id)!;
+  expect(at(before, "vm-2").y).toBe(2246);
+  const after = withMoves(grid, movesAfterDrop(moved, "vm-1", { x: 400, y: 3000 }, before));
+  expect(at(after, "vm-1")).toMatchObject({ x: 400, y: 3000 });
+  expect(after.filter((place) => place.id !== "vm-1")).toEqual(before.filter((place) => place.id !== "vm-1"));
 });
